@@ -18,7 +18,8 @@ export type Achado = { encontrada_em: { documento_id: number; numeros: number[] 
 export type Salvo = { id?: number; numero: number; segredos: (Achado & { id: string; protegida: boolean })[] }
 
 export class ErroApi extends Error {
-  constructor(public status: number, public corpo: { erro?: string; campo?: string; atual?: Documento }) {
+  /** `incerto`: gravação sem resposta; o servidor pode ter salvo. */
+  constructor(public status: number, public corpo: { erro?: string; campo?: string; atual?: Documento }, public incerto = false) {
     super(corpo.erro ?? `erro ${status}`)
   }
 }
@@ -30,26 +31,68 @@ export function sessao(token: string, vencida?: () => void) {
   if (vencida) aoVencer = vencida
 }
 
+const DEMORA = 10_000
+const leiturasLentas = new Set<AbortController>()
+let gravacoesLentas = 0
+const ouvintes = new Set<() => void>()
+const avisar = () => ouvintes.forEach((f) => f())
+
+/** Pedidos sem resposta há mais de 10 s. Só leitura se cancela: abortar gravação não a desfaz. */
+export const demora = {
+  assinar: (f: () => void) => (ouvintes.add(f), () => void ouvintes.delete(f)),
+  /** Dois dígitos: há leitura lenta, há gravação lenta. */
+  ver: () => `${Number(leiturasLentas.size > 0)}${Number(gravacoesLentas > 0)}`,
+  cancelar: () => leiturasLentas.forEach((c) => c.abort()),
+}
+
+// Entrar, confirmar a senha e revelar não gravam nada que se duplique.
+const repetivel = (metodo: string, rota: string) => metodo === 'GET' || /^\/sessao(\/local|\/confirmar)?$|\/revelar$/.test(rota) && metodo === 'POST'
+
+const semResposta = (leitura: boolean, status = 0) =>
+  leitura
+    ? new ErroApi(status, { erro: 'sem conexão com o servidor' })
+    : new ErroApi(status, { erro: 'sem resposta do servidor: pode já ter sido salvo. Confira antes de enviar de novo' }, true)
+
 /** Chama `/api`. Um 401 fora da entrada significa sessão vencida e reabre a tela de entrar. */
 export async function api<T = void>(metodo: string, rota: string, corpo?: unknown): Promise<T> {
+  const leitura = repetivel(metodo, rota)
+  const corte = new AbortController()
+  let lenta = false
+  const relogio = setTimeout(() => {
+    lenta = true
+    if (leitura) leiturasLentas.add(corte)
+    else gravacoesLentas++
+    avisar()
+  }, DEMORA)
   let r: Response
+  let dados: any
   try {
     r = await fetch(`/api${rota}`, {
       method: metodo,
+      signal: corte.signal,
       headers: {
         ...(metodo !== 'GET' && csrf ? { 'x-csrf': csrf } : {}),
         ...(corpo === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: corpo === undefined ? undefined : JSON.stringify(corpo),
     })
+    dados = r.status === 204 ? undefined : await r.json().catch(() => ({}))
   } catch {
-    throw new ErroApi(0, { erro: 'sem conexão com o servidor' })
+    throw corte.signal.aborted ? new ErroApi(0, { erro: 'cancelado' }) : semResposta(leitura)
+  } finally {
+    clearTimeout(relogio)
+    if (lenta) {
+      if (leitura) leiturasLentas.delete(corte)
+      else gravacoesLentas--
+      avisar()
+    }
   }
-  if (r.status === 204) return undefined as T
-  const dados = await r.json().catch(() => ({}))
+  if (corte.signal.aborted) throw new ErroApi(0, { erro: 'cancelado' })
   if (r.ok) return dados as T
   // Em /sessao/confirmar o 401 é senha errada; quem chama confere se a sessão ainda vale.
   if (r.status === 401 && !rota.startsWith('/sessao')) aoVencer()
+  // 502 e 504 vêm do proxy: a API pode ter recebido e gravado.
+  if (r.status === 502 || r.status === 504) throw semResposta(leitura, r.status)
   throw new ErroApi(r.status, dados)
 }
 

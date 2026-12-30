@@ -179,3 +179,7 @@ export function vaoParaOCofre(md: string): { nome: string; valor: string }[] | n
   }
   return achados
 }
+
+/** O que fica na caixa depois de um envio: sai só o começo que foi enviado; se a pessoa mexeu nele, fica tudo. */
+export const depoisDoEnvio = (atual: string, enviado: string) =>
+  atual.startsWith(enviado) ? atual.slice(enviado.length).replace(/^\n+/, '') : atual

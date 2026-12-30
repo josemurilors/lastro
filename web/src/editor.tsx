@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { api, ErroApi, explicar, type Documento, type Salvo } from './api'
 import { analisar, type Bloco, deFicha, esconder, mudar, pareceFicha, serializar, suspeitas, vaoParaOCofre } from './blocos'
 import { acharCanal } from './canais'
-import { Aviso, Link, nome } from './comum'
+import { Aviso, Campo, Conferir, Envio, Link, nome, obrigatorio, useCampos } from './comum'
 import { App } from './contexto'
 import { comparar, Diff } from './diff'
 import { assinatura, type BlocoEd, type Rascunho, rascunhos, sujo } from './rascunhos'
@@ -49,12 +49,8 @@ export function VaoParaOCofre({ texto }: { texto: string }) {
 
 /** Campo pedido quando o canal é aberto e há senha nova: quem poderá mostrá-la. */
 export function QuemVeASenha({ valor, mudar, id }: { valor: string; mudar: (v: string) => void; id: string }) {
-  return (
-    <>
-      <label htmlFor={id}>Quem pode ver a senha (grupo do AD)</label>
-      <input id={id} value={valor} onChange={(e) => mudar(e.target.value)} autoComplete="off" />
-    </>
-  )
+  const campos = useCampos({ grupo_segredo: obrigatorio('Diga o grupo. Ex.: lastro-redes', 200) })
+  return <Campo campos={campos} rotulo="Quem pode ver a senha (grupo do AD)" id={id} name="grupo_segredo" value={valor} onChange={(e) => mudar(e.target.value)} autoComplete="off" />
 }
 
 export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }: {
@@ -306,11 +302,12 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
         ))}
       {falha && !conflito && (
         <Aviso erro>
-          {explicar(falha)} {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
+          {explicar(falha)} {falha.incerto && <Conferir />}
+          {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
         </Aviso>
       )}
       <div className="acoes envio">
-        <button className="principal" disabled={enviando || !!conflito}>{id ? 'Salvar' : 'Enviar'}</button>
+        <Envio className="principal" ocupado={enviando} fazendo={id ? 'Salvando…' : 'Enviando…'} disabled={!!conflito}>{id ? 'Salvar' : 'Enviar'}</Envio>
         <button
           type="button"
           onClick={() => {

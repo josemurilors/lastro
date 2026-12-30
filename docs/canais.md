@@ -4,10 +4,10 @@ Equipes organizam a documentação em grupos; cada grupo tem canais (um setor, u
 
 ## Modelo
 - `categorias` (na tela, "grupo"): id, nome único, ordem, grupo_leitura (nulo: todos os que entram), arquivada_em.
-- `canais`: id, categoria_id, nome único dentro da categoria sem diferenciar caixa, espaco `humano|hermes`, grupo_leitura (nulo: herda da categoria), ordem, arquivado_em, criado_por. Endereço pelo id, com o nome só para leitura (`/canais/12-engenharia`).
+- `canais`: id, categoria_id, nome único dentro da categoria sem diferenciar caixa, grupo_leitura (nulo: herda da categoria), ordem, arquivado_em, criado_por. Endereço pelo id, com o nome só para leitura (`/canais/12-engenharia`).
 - Na tela, "grupo" é o conjunto de canais e "quem vê" é o grupo do AD. Nunca usar "grupo" para os dois.
 - Canal com grupo_leitura próprio restringe mais: a pessoa precisa passar pela categoria **e** pelo canal.
-- Todo documento pertence a um canal. `espaco` passa a ser do canal e sai de `documentos`.
+- Todo documento pertence a um canal. O espaço (Humano ou IA) é do grupo: ver `docs/espacos.md`.
 - Migração nova (`0002`), sem editar a `0001`: já há instalações. Documentos existentes vão para o canal `geral` do grupo `Geral`.
 - Criar, renomear, ordenar, restringir e arquivar grupo ou canal: só administrador, sempre auditado. Mover documento de canal: quem enxerga os dois, auditado.
 

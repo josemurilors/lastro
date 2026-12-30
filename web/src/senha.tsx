@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from 'react'
-import { api, ErroApi, explicar } from './api'
-import { Aviso, Dialogo } from './comum'
+import { api, ErroApi } from './api'
+import { Aviso, Campo, Dialogo, Envio, Falha, type Regra, useCampos } from './comum'
 
 const CAMPOS = [
   { nome: 'atual', rotulo: 'Senha atual', auto: 'current-password' },
@@ -8,46 +8,36 @@ const CAMPOS = [
   { nome: 'repetida', rotulo: 'Repita a nova senha', auto: 'new-password' },
 ] as const
 
-type Nome = (typeof CAMPOS)[number]['nome']
-type Erros = Partial<Record<Nome, string>>
-
-/** O que há de errado em cada campo. A senha atual não tem mínimo: pode ser provisória. */
-function conferir({ atual, nova, repetida }: Record<Nome, string>): Erros {
-  return {
-    atual: atual ? undefined : 'Digite a senha atual',
-    nova: [...nova].length < 12 ? 'Use pelo menos 12 caracteres' : nova === atual ? 'A nova precisa ser diferente da atual' : undefined,
-    repetida: repetida === nova ? undefined : 'As senhas não são iguais',
-  }
+const outro = (e: HTMLInputElement, nome: string) => (e.form!.elements.namedItem(nome) as HTMLInputElement).value
+// A senha atual não tem mínimo: pode ser provisória.
+const REGRAS: Record<string, Regra> = {
+  atual: (v) => (v ? undefined : 'Digite a senha atual'),
+  nova: (v, e) => ([...v].length < 12 ? 'Use pelo menos 12 caracteres' : v === outro(e, 'atual') ? 'A nova precisa ser diferente da atual' : undefined),
+  repetida: (v, e) => (v === outro(e, 'nova') ? undefined : 'As senhas não são iguais'),
 }
-
-const valores = (form: HTMLFormElement) => Object.fromEntries(new FormData(form)) as Record<Nome, string>
 
 /** Troca da senha da conta local. As senhas ficam só nos campos: nada em URL, estado ou armazenamento. */
 export function TrocarSenha({ fechar }: { fechar: () => void }) {
-  const [erros, setErros] = useState<Erros>({})
-  const [falha, setFalha] = useState<string>()
+  const campos = useCampos(REGRAS)
+  const [falha, setFalha] = useState<unknown>()
   const [enviando, setEnviando] = useState(false)
   const [trocada, setTrocada] = useState(false)
 
   async function salvar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    const form = e.currentTarget
-    const v = valores(form)
-    const achados = conferir(v)
-    setErros(achados)
-    const primeiro = CAMPOS.find((c) => achados[c.nome])
-    if (primeiro) return (form.elements.namedItem(primeiro.nome) as HTMLInputElement).focus()
+    if (!campos.conferir(e.currentTarget)) return
+    const v = new FormData(e.currentTarget)
     setEnviando(true)
     setFalha(undefined)
     try {
-      await api('POST', '/sessao/senha', { atual: v.atual, nova: v.nova })
+      await api('POST', '/sessao/senha', { atual: v.get('atual'), nova: v.get('nova') })
       setTrocada(true)
     } catch (x) {
       const campo = x instanceof ErroApi && x.status === 422 ? CAMPOS.find((c) => c.nome === x.corpo.campo) : undefined
       if (x instanceof ErroApi && campo) {
         const texto = x.corpo.erro ?? ''
-        setErros({ [campo.nome]: texto.charAt(0).toUpperCase() + texto.slice(1) })
-      } else setFalha(explicar(x))
+        campos.setErros({ [campo.nome]: texto.charAt(0).toUpperCase() + texto.slice(1) })
+      } else setFalha(x)
       setEnviando(false)
     }
   }
@@ -64,29 +54,11 @@ export function TrocarSenha({ fechar }: { fechar: () => void }) {
       ) : (
         <form noValidate onSubmit={salvar}>
           {CAMPOS.map((c) => (
-            <div key={c.nome}>
-              <label htmlFor={`senha-${c.nome}`}>{c.rotulo}</label>
-              <input
-                id={`senha-${c.nome}`}
-                name={c.nome}
-                type="password"
-                autoComplete={c.auto}
-                autoFocus={c.nome === 'atual'}
-                aria-invalid={!!erros[c.nome]}
-                aria-describedby={`senha-${c.nome}-nota`}
-                onBlur={(e) => {
-                  const achado = conferir(valores(e.currentTarget.form!))[c.nome]
-                  setErros((a) => ({ ...a, [c.nome]: achado }))
-                }}
-              />
-              <p id={`senha-${c.nome}-nota`} className={erros[c.nome] ? 'nota-campo erro' : 'nota-campo'} aria-live="polite">
-                {erros[c.nome] ?? ('dica' in c ? c.dica : '')}
-              </p>
-            </div>
+            <Campo key={c.nome} campos={campos} rotulo={c.rotulo} id={`senha-${c.nome}`} name={c.nome} type="password" autoComplete={c.auto} autoFocus={c.nome === 'atual'} dica={'dica' in c ? c.dica : undefined} />
           ))}
-          {falha && <Aviso erro>{falha}</Aviso>}
+          {!!falha && <Falha erro={falha} />}
           <div className="acoes">
-            <button className="principal" disabled={enviando}>Trocar senha</button>
+            <Envio className="principal" ocupado={enviando} fazendo="Trocando…">Trocar senha</Envio>
             <button type="button" onClick={fechar}>Cancelar</button>
           </div>
         </form>

@@ -43,6 +43,7 @@ export COMPOSE_PROFILES=cofre
 subir
 infra/iniciar-cofre.sh > /dev/null
 navegador completo
+navegador espera
 navegador teclado
 # Nem hash nem senha em log nenhum.
 registros=$(docker compose logs --no-color)

@@ -75,6 +75,8 @@ button, .botao {
 }
 button:hover, .botao:hover { background: var(--elevada); }
 button:disabled { cursor: progress; color: var(--discreto); }
+/* Resposta ao toque sem movimento e sem esperar a transição. */
+button:active:not(:disabled), .botao:active { filter: brightness(0.82); transition: none; }
 .principal { background: var(--destaque); border-color: var(--destaque); color: var(--fundo); font-weight: 600; }
 .principal:hover { background: var(--destaque); }
 .principal:disabled { background: var(--elevada); border-color: var(--borda-campo); color: var(--secundario); }
@@ -152,6 +154,10 @@ label { display: block; margin: 12px 0 4px; font-weight: 500; color: var(--secun
 .acoes-info :is(button, a) { font-size: 12px; min-height: 24px; padding: 0 8px; }
 .info:hover .acoes-info, .info:focus-within .acoes-info, .info:focus .acoes-info { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .acoes-info { position: static; flex-wrap: wrap; width: 100%; opacity: 1; pointer-events: auto; background: none; } .acoes-info :is(button, a) { min-height: 44px; } }
+/* Acima das barras das outras informações, que senão cobrem a lista. */
+.acoes-info:has([aria-expanded='true']) { opacity: 1; pointer-events: auto; z-index: 3; }
+.mais-acoes { position: relative; display: inline-flex; }
+.lista-mais { position: absolute; top: 100%; right: 0; z-index: 2; display: flex; flex-direction: column; gap: 4px; min-width: max-content; padding: 4px; background: var(--superficie); border: 1px solid var(--borda-campo); border-radius: 4px; }
 .previa { margin: 8px 0 16px; }
 .recolhido { max-height: 30em; overflow: hidden; }
 .novidade { padding: 8px 0; border-bottom: 1px solid var(--divisoria); }
@@ -217,6 +223,9 @@ input[type='checkbox'] { width: 24px; min-height: 24px; accent-color: var(--dest
 
 dialog { background: var(--elevada); color: var(--texto); border: 1px solid var(--borda-campo); border-radius: 4px; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 24px; }
 dialog::backdrop { background: oklch(0.1 0.01 260 / 0.8); }
+#raiz > .lentos { position: fixed; top: 8px; right: 8px; width: min(420px, calc(100% - 16px)); z-index: 4; }
+/* Com diálogo aberto, o aviso que vale é o de dentro dele. */
+#raiz:has(dialog[open]) > .lentos { display: none; }
 .entrar { max-width: 320px; margin: 0 auto; padding: 64px 16px; }
 
 @media (max-width: 1279px) {

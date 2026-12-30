@@ -11,7 +11,7 @@ import { Administrar, type Alvo } from './admin'
 import { api, type Categoria, ErroApi, type Eu, type Item, type Segredo, sessao } from './api'
 import { acharCanal, enderecoDo } from './canais'
 import { Canal } from './canal'
-import { Link, Situacao, useDados } from './comum'
+import { Lentos, Link, Situacao, useDados } from './comum'
 import { App } from './contexto'
 import { Comparar, Historico, Ler } from './documento'
 import { Editor, rascunhoDe } from './editor'
@@ -90,6 +90,7 @@ function Vencida({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }) {
     <dialog ref={ref} aria-label="Sessão vencida" onClose={() => ref.current?.showModal()} onCancel={(e) => e.preventDefault()}>
       <p role="alert">A sessão venceu. Entre de novo para continuar de onde parou.</p>
       <Entrar ad={ad} entrou={entrou} />
+      <Lentos />
     </dialog>
   )
 }
@@ -270,4 +271,9 @@ function Nova({ titulo, canal }: { titulo: string; canal?: number }) {
   )
 }
 
-createRoot(document.getElementById('raiz')!).render(<Raiz />)
+createRoot(document.getElementById('raiz')!).render(
+  <>
+    <Raiz />
+    <Lentos />
+  </>,
+)

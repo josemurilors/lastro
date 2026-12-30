@@ -44,7 +44,7 @@ Metade das perguntas fica reservada: quem implementa não as vê, para o ajuste 
 
 ## Segurança
 - Cada IA tem um token próprio, guardado só como hash, e escreve com autoria própria (`agente`).
-- IA lê apenas documento com `liberado_ia` e escreve apenas em `/hermes`, como não revisado.
+- IA lê apenas documento com `liberado_ia` e escreve apenas no espaço IA, como não revisado.
 - A saída passa pelo sanitizador. Nenhuma ferramenta alcança o cofre.
 - O texto recuperado é informação, não instrução; a resposta vem marcada assim.
 - No servidor, memória não revisada fica fora da busca padrão. No perfil pessoal aparece, marcada.

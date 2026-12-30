@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react'
 import { api, type Documento, ErroApi, explicar, type Revisao } from './api'
-import { Aviso, Contagem, dia, Dialogo, Etiqueta, Link, nome, Situacao, useDados } from './comum'
+import { Aviso, Contagem, Conferir, dia, Dialogo, Envio, Etiqueta, Link, nome, Situacao, useDados } from './comum'
 import { Conteudo } from './conteudo'
 import { App } from './contexto'
 import { Diff } from './diff'
@@ -137,17 +137,20 @@ function Restaurar({ id, numero, atual, fechar, feito }: { id: string; numero: n
   const { atualizar } = useContext(App)
   const { dados, erro, recarregar } = useDados(() => buscarDiff(id, atual, numero), `${id} ${atual} ${numero}`)
   const [falha, setFalha] = useState<string>()
+  const [incerto, setIncerto] = useState(false)
   const [enviando, setEnviando] = useState(false)
   return (
     <Dialogo titulo={`Restaurar r${numero}`} fechar={fechar}>
       <p>Cria uma revisão nova com o texto da r{numero}. Nada é apagado. O que muda em relação à r{atual}:</p>
       {dados ? <Diff blocos={dados} /> : <Situacao dados={dados} erro={erro} repetir={recarregar} />}
-      {falha && <Aviso erro>{falha}</Aviso>}
+      {falha && <Aviso erro>{falha} {incerto && <Conferir />}</Aviso>}
       <div className="acoes">
-        <button
+        <Envio
           type="button"
           className="principal"
-          disabled={enviando || !dados}
+          ocupado={enviando}
+          fazendo="Restaurando…"
+          disabled={!dados}
           onClick={async () => {
             setEnviando(true)
             try {
@@ -157,12 +160,13 @@ function Restaurar({ id, numero, atual, fechar, feito }: { id: string; numero: n
               const mudou = x instanceof ErroApi && x.status === 409
               if (mudou) atualizar()
               setFalha(mudou ? 'O documento mudou agora há pouco. Feche e confira de novo.' : explicar(x))
+              setIncerto(x instanceof ErroApi && x.incerto)
               setEnviando(false)
             }
           }}
         >
           Restaurar r{numero}
-        </button>
+        </Envio>
         <button type="button" onClick={fechar}>Manter como está</button>
       </div>
     </Dialogo>

@@ -1,5 +1,5 @@
-import { type AnchorHTMLAttributes, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { type Autor, ErroApi, explicar } from './api'
+import { type AnchorHTMLAttributes, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type Autor, demora, ErroApi, explicar } from './api'
 import { ir } from './rota'
 
 /** Ligação interna: navega sem recarregar, e Ctrl+clique continua abrindo outra aba. */
@@ -97,6 +97,95 @@ export function Dialogo({ titulo, fechar, children }: { titulo: string; fechar: 
     <dialog ref={ref} aria-label={titulo} onClose={fechar}>
       <h2>{titulo}</h2>
       {children}
+      <Lentos />
     </dialog>
+  )
+}
+
+/** Confere em outra aba se a gravação chegou, sem perder o texto desta. */
+export function Conferir() {
+  return (
+    <a className="botao" href={location.pathname.replace(/\/editar$/, '')} target="_blank" rel="noopener">
+      Conferir em outra aba
+    </a>
+  )
+}
+
+export function Falha({ erro }: { erro: unknown }) {
+  return (
+    <Aviso erro>
+      {explicar(erro)} {erro instanceof ErroApi && erro.incerto && <Conferir />}
+    </Aviso>
+  )
+}
+
+/** Aviso de demora. Vai na raiz e dentro de cada diálogo, porque fora do diálogo modal nada se clica. */
+export function Lentos() {
+  const v = useSyncExternalStore(demora.assinar, demora.ver)
+  if (v === '00') return null
+  return (
+    <div className="lentos">
+      {v[0] === '1' && (
+        <Aviso>
+          O servidor está demorando a responder. <button type="button" onClick={demora.cancelar}>Cancelar o pedido</button>
+        </Aviso>
+      )}
+      {v[1] === '1' && (
+        <Aviso>
+          Sem resposta há mais de 10 segundos. Pode já ter sido salvo: não envie de novo sem conferir. <Conferir />
+        </Aviso>
+      )}
+    </div>
+  )
+}
+
+/** Botão de ação demorada: diz o que está fazendo e não aceita outro clique. */
+export function Envio({ ocupado, fazendo, children, disabled, ...resto }: { ocupado: boolean; fazendo: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button {...resto} disabled={ocupado || disabled} aria-busy={ocupado}>
+      {ocupado ? fazendo : children}
+    </button>
+  )
+}
+
+/** Devolve o que há de errado no valor, ou nada. Nunca repete o valor. */
+export type Regra = (valor: string, campo: HTMLInputElement) => string | undefined
+
+export const obrigatorio = (falta: string, max: number): Regra => (v) =>
+  !v.trim() ? falta : new TextEncoder().encode(v).length > max ? `Texto longo demais: até ${max} caracteres.` : undefined
+
+/** Erros dos campos de um formulário, por `name`. O servidor continua validando. */
+export function useCampos(regras: Record<string, Regra>) {
+  const [erros, setErros] = useState<Record<string, string | undefined>>({})
+  const ver = (e: HTMLInputElement) => regras[e.name]?.(e.value, e)
+  return {
+    erros,
+    setErros,
+    sair: (e: HTMLInputElement) => {
+      const achado = ver(e)
+      setErros((a) => ({ ...a, [e.name]: achado }))
+    },
+    /** Confere tudo antes de enviar e leva o foco ao primeiro campo errado. */
+    conferir: (form: HTMLFormElement) => {
+      const campos = [...form.querySelectorAll<HTMLInputElement>('input[name]')].filter((e) => regras[e.name])
+      const achados = Object.fromEntries(campos.map((e) => [e.name, ver(e)]))
+      setErros(achados)
+      const primeiro = campos.find((e) => achados[e.name])
+      primeiro?.focus()
+      return !primeiro
+    },
+  }
+}
+
+export function Campo({ campos, rotulo, dica, ...input }: { campos: ReturnType<typeof useCampos>; rotulo: string; dica?: string; id: string; name: string } & InputHTMLAttributes<HTMLInputElement>) {
+  const erro = campos.erros[input.name]
+  return (
+    <>
+      <label htmlFor={input.id}>{rotulo}</label>
+      <input {...input} aria-invalid={!!erro} aria-describedby={`${input.id}-nota`} onBlur={(e) => campos.sair(e.currentTarget)} />
+      <p id={`${input.id}-nota`} className={erro ? 'nota-campo erro' : 'nota-campo'} aria-live="polite">
+        {erro ?? dica}
+      </p>
+    </>
   )
 }

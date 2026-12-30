@@ -1,12 +1,12 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ErroApi, explicar, type Informacao, type Item as Resumo, type Salvo } from './api'
-import { deFicha, pareceFicha, suspeitas, esconder, tituloDe, vaoParaOCofre } from './blocos'
+import { depoisDoEnvio, deFicha, pareceFicha, suspeitas, esconder, tituloDe, vaoParaOCofre } from './blocos'
 import { acharCanal, quemVe, requisitos } from './canais'
-import { Aviso, dia, Link, Situacao, useDados } from './comum'
+import { Aviso, Conferir, dia, Envio, Falha, Link, Situacao, useDados } from './comum'
 import { App } from './contexto'
 import { Editor, QuemVeASenha, rascunhoDe, VaoParaOCofre } from './editor'
 import { Item } from './informacao'
-import { caixas, emEdicao, rascunhos } from './rascunhos'
+import { assinarCaixas, avisarCaixas, caixas, emEdicao, emEnvio, falhas, rascunhos } from './rascunhos'
 
 type Pagina = { itens: Informacao[]; mais: boolean }
 
@@ -40,6 +40,8 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
   const [aberto, setAberto] = useState(emEdicao.get(id))
   const [arquivada, setArquivada] = useState<Informacao>()
   const [resposta, setResposta] = useState<Salvo>()
+  const [desfazendo, setDesfazendo] = useState(false)
+  const [falhaDesfazer, setFalhaDesfazer] = useState<unknown>()
   const [q, setQ] = useState('')
   const rolagem = useRef<HTMLDivElement>(null)
   /** Para onde rolar depois do próximo desenho: o fim, ou manter a distância até ele. */
@@ -90,7 +92,9 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
   async function anteriores() {
     if (!lista?.length || !mais) return
     setMais(false)
-    const p = await api<Pagina>('GET', `/canais/${id}/informacoes?antes=${lista[0].id}`)
+    // Cancelado ou sem rede: o botão volta.
+    const p = await api<Pagina>('GET', `/canais/${id}/informacoes?antes=${lista[0].id}`).catch(() => undefined)
+    if (!p) return setMais(true)
     const e = rolagem.current!
     ancora.current = e.scrollHeight - e.scrollTop
     setLista((l) => [...p.itens, ...(l ?? [])])
@@ -168,9 +172,28 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
           {arquivada && (
             <Aviso>
               “{arquivada.titulo}” arquivada.{' '}
-              <button type="button" onClick={async () => (await api('PUT', `/documentos/${arquivada.id}/arquivado`, { arquivado: false }), setArquivada(undefined), atualizar())}>Desfazer</button>
+              <Envio
+                type="button"
+                ocupado={desfazendo}
+                fazendo="Desfazendo…"
+                onClick={async () => {
+                  setDesfazendo(true)
+                  setFalhaDesfazer(undefined)
+                  try {
+                    await api('PUT', `/documentos/${arquivada.id}/arquivado`, { arquivado: false })
+                    setArquivada(undefined)
+                    atualizar()
+                  } catch (x) {
+                    setFalhaDesfazer(x)
+                  }
+                  setDesfazendo(false)
+                }}
+              >
+                Desfazer
+              </Envio>
             </Aviso>
           )}
+          {!!falhaDesfazer && <Falha erro={falhaDesfazer} />}
           {resposta && <AvisoDeSenha r={resposta} />}
           {canal.arquivado_em || grupo.arquivada_em ? (
             <p className="discreto">Canal arquivado.</p>
@@ -240,37 +263,44 @@ function Caixa({ canalId, nome, restrito, blocos, editarUltima, enviada }: {
   enviada: (r: Salvo) => void
 }) {
   const { atualizar } = useContext(App)
-  const [texto, setTexto] = useState(caixas.get(canalId) ?? '')
+  // Fora do componente: ele é desmontado ao trocar de canal, com o envio ainda no ar.
+  const texto = useSyncExternalStore(assinarCaixas, () => caixas.get(canalId) ?? '')
+  const enviando = useSyncExternalStore(assinarCaixas, () => emEnvio.has(canalId))
+  const falha = useSyncExternalStore(assinarCaixas, () => falhas.get(canalId))
   const [grupo, setGrupo] = useState('')
-  const [falha, setFalha] = useState<ErroApi>()
   const [avisar, setAvisar] = useState(false)
   const [ignoradas, setIgnoradas] = useState<string[]>([])
-  const enviando = useRef(false)
-  const mudar = (t: string) => {
+  const escrever = (t: string) => {
     if (t) caixas.set(canalId, t)
     else caixas.delete(canalId)
-    setTexto(t)
-    setFalha(undefined)
+    avisarCaixas()
+  }
+  const mudar = (t: string) => {
+    // O aviso de que pode já ter sido salvo fica até a caixa esvaziar ou um novo envio.
+    if (!t || !falha?.incerto) falhas.delete(canalId)
+    escrever(t)
   }
   const linhas = texto.split('\n')
   const claras = suspeitas(texto).filter((n) => !ignoradas.includes(linhas[n]))
   const pedeGrupo = (!restrito && !!vaoParaOCofre(texto)?.length) || falha?.corpo.campo === 'grupo_segredo'
 
   async function enviar() {
-    if (!texto.trim() || enviando.current) return
+    if (!texto.trim() || emEnvio.has(canalId)) return
     if (claras.length) return setAvisar(true)
-    enviando.current = true
-    setFalha(undefined)
+    emEnvio.add(canalId)
+    falhas.delete(canalId)
+    avisarCaixas()
     try {
       const corpo = { ...tituloDe(texto), tipo: 'registro', canal_id: canalId, grupo_segredo: grupo || null }
       const r = await api<Salvo>('POST', '/documentos', corpo)
-      mudar('')
+      escrever(depoisDoEnvio(caixas.get(canalId) ?? '', texto))
       atualizar()
       enviada(r)
     } catch (e) {
-      setFalha(e as ErroApi)
+      falhas.set(canalId, e as ErroApi)
     } finally {
-      enviando.current = false
+      emEnvio.delete(canalId)
+      avisarCaixas()
     }
   }
 
@@ -294,11 +324,12 @@ function Caixa({ canalId, nome, restrito, blocos, editarUltima, enviada }: {
         ))}
       {falha && (
         <Aviso erro>
-          {explicar(falha)} {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
+          {explicar(falha)} {falha.incerto && <Conferir />}
+          {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
         </Aviso>
       )}
       <div className="linha-caixa">
-        <button type="button" aria-label="Nova informação em blocos" title="Nova informação em blocos" onClick={() => blocos(texto)}>+</button>
+        <button type="button" aria-label="Nova informação em blocos" title="Nova informação em blocos" disabled={enviando} onClick={() => blocos(texto)}>+</button>
         <label htmlFor="caixa" className="so-leitor">Escrever em #{nome}</label>
         <textarea
           id="caixa"
@@ -323,7 +354,7 @@ function Caixa({ canalId, nome, restrito, blocos, editarUltima, enviada }: {
             }
           }}
         />
-        <button className="principal">Enviar</button>
+        <Envio className="principal" ocupado={enviando} fazendo="Enviando…">Enviar</Envio>
       </div>
     </form>
   )

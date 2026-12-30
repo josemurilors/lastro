@@ -1,15 +1,23 @@
 import { useContext, useState } from 'react'
-import { api, type Canal, type Categoria, explicar } from './api'
+import { api, type Canal, type Categoria } from './api'
 import { abre, quemVe, requisitos } from './canais'
-import { Aviso, Dialogo } from './comum'
+import { Campo, Dialogo, Envio, Falha, obrigatorio, type Regra, useCampos } from './comum'
 import { App } from './contexto'
 
 export type Alvo = { grupo?: Categoria; canal?: Canal; novo?: 'grupo' | 'canal' }
 
+const REGRAS: Record<string, Regra> = {
+  nome: obrigatorio('Dê um nome. Ex.: reforma', 100),
+  quem: (v) => (v && !v.trim() ? 'Só espaços. Deixe vazio ou escreva o grupo. Ex.: lastro-redes' : undefined),
+  ordem: (v, e) => (e.validity.badInput || !Number.isInteger(Number(v)) ? 'Use um número inteiro. Ex.: 10' : undefined),
+}
+
 /** Criar, renomear, restringir e arquivar grupo ou canal, com aviso quando muda quem vê. */
 export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }) {
   const { eu, categorias, atualizar } = useContext(App)
-  const [erro, setErro] = useState<string>()
+  const [erro, setErro] = useState<unknown>()
+  const [salvando, setSalvando] = useState(false)
+  const campos = useCampos(REGRAS)
   const eCanal = alvo.novo === 'canal' || !!alvo.canal
   const item = eCanal ? alvo.canal : alvo.grupo
   const titulo = `${item ? 'Editar' : 'Novo'} ${eCanal ? 'canal' : 'grupo'}`
@@ -32,6 +40,8 @@ export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }
     const fora = eu.tipo !== 'local' ? depois.filter((g) => !eu.grupos.some((m) => m.toLowerCase() === g.toLowerCase())) : []
     if (fora.length && !confirm(`Você não está em ${fora.join(' nem em ')}. Depois de salvar, você deixa de ver e só a conta local conseguirá desfazer. Continuar?`)) return
 
+    setSalvando(true)
+    setErro(undefined)
     try {
       if (eCanal) {
         const corpo = { categoria_id: destino!.id, nome, ordem, grupo_leitura: quem }
@@ -45,15 +55,15 @@ export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }
       atualizar()
       fechar()
     } catch (e) {
-      setErro(explicar(e))
+      setErro(e)
+      setSalvando(false)
     }
   }
 
   return (
     <Dialogo titulo={titulo} fechar={fechar}>
-      <form onSubmit={(e) => (e.preventDefault(), void salvar(new FormData(e.currentTarget)))}>
-        <label htmlFor="a-nome">Nome</label>
-        <input id="a-nome" name="nome" defaultValue={item?.nome} required maxLength={100} autoFocus autoComplete="off" />
+      <form noValidate onSubmit={(e) => (e.preventDefault(), campos.conferir(e.currentTarget) && void salvar(new FormData(e.currentTarget)))}>
+        <Campo campos={campos} rotulo="Nome" id="a-nome" name="nome" defaultValue={item?.nome} maxLength={100} autoFocus autoComplete="off" />
         {eCanal && (
           <>
             <label htmlFor="a-categoria">Grupo</label>
@@ -68,19 +78,16 @@ export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }
             <select id="a-espaco" name="espaco"><option>humano</option><option>hermes</option></select>
           </>
         )}
-        <label htmlFor="a-quem">Quem vê (grupo do AD)</label>
-        <input id="a-quem" name="quem" defaultValue={item?.grupo_leitura ?? ''} maxLength={200} aria-describedby="a-ajuda" autoComplete="off" />
-        <p id="a-ajuda" className="discreto">{eCanal ? 'Vazio: quem vê o grupo. Preenchido: só quem passa nos dois.' : 'Vazio: todos que entram.'}</p>
-        <label htmlFor="a-ordem">Ordem</label>
-        <input id="a-ordem" name="ordem" type="number" defaultValue={item?.ordem ?? 0} />
+        <Campo campos={campos} rotulo="Quem vê (grupo do AD)" id="a-quem" name="quem" defaultValue={item?.grupo_leitura ?? ''} maxLength={200} autoComplete="off" dica={eCanal ? 'Vazio: quem vê o grupo. Preenchido: só quem passa nos dois.' : 'Vazio: todos que entram.'} />
+        <Campo campos={campos} rotulo="Ordem" id="a-ordem" name="ordem" type="number" defaultValue={item?.ordem ?? 0} />
         {item && (
           <label className="marcar">
             <input type="checkbox" name="arquivado" defaultChecked={!!(alvo.canal ? alvo.canal.arquivado_em : alvo.grupo?.arquivada_em)} /> Arquivado
           </label>
         )}
-        {erro && <Aviso erro>{erro}</Aviso>}
+        {!!erro && <Falha erro={erro} />}
         <div className="acoes">
-          <button className="principal">Salvar</button>
+          <Envio className="principal" ocupado={salvando} fazendo="Salvando…">Salvar</Envio>
           <button type="button" onClick={fechar}>Cancelar</button>
         </div>
       </form>

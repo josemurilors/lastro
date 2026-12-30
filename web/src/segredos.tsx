@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
-import { api, ErroApi, explicar, type Guardado, type Item, type Segredo } from './api'
-import { Aviso, Dialogo, Link, nome, quando, Situacao, useDados } from './comum'
+import { api, ErroApi, type Guardado, type Item, type Segredo } from './api'
+import { Aviso, Campo, Dialogo, Envio, Falha, Link, nome, obrigatorio, quando, type Regra, Situacao, useCampos, useDados } from './comum'
 import { App } from './contexto'
 import { Referencias } from './markdown'
 import { Revelar } from './segredo'
@@ -124,19 +124,32 @@ function Resultado({ g, documentos }: { g: Guardado; documentos: Item[] }) {
   )
 }
 
+const valorValido: Regra = (v) =>
+  !v ? 'Digite o valor. Ex.: a senha exata do equipamento, sem aspas.' : new TextEncoder().encode(v).length > 10_000 ? 'Valor longo demais.' : undefined
+const REGRAS = {
+  rotulo: obrigatorio('Dê um rótulo. Ex.: Roteador da recepção', 200),
+  tipo: obrigatorio('Diga o tipo. Ex.: senha, PIN, chave', 200),
+  grupo_leitura: obrigatorio('Diga o grupo. Ex.: lastro-redes', 200),
+  valor: valorValido,
+}
+
 function Novo({ feito }: { feito: (g: Guardado) => void }) {
   const [falha, setFalha] = useState<ErroApi>()
   const [enviando, setEnviando] = useState(false)
+  const campos = useCampos(REGRAS)
   return (
     <form
+      noValidate
       onSubmit={async (e) => {
         e.preventDefault()
         const form = e.currentTarget
+        if (!campos.conferir(form)) return
         setEnviando(true)
         setFalha(undefined)
         try {
           feito(await api<Guardado>('POST', '/segredos', Object.fromEntries(new FormData(form))))
           form.reset()
+          campos.setErros({})
         } catch (x) {
           setFalha(x as ErroApi)
         }
@@ -144,44 +157,42 @@ function Novo({ feito }: { feito: (g: Guardado) => void }) {
       }}
     >
       <h2>Guardar segredo</h2>
-      <label htmlFor="rotulo">Rótulo</label>
-      <input id="rotulo" name="rotulo" required maxLength={200} autoComplete="off" />
-      <label htmlFor="stipo">Tipo</label>
-      <input id="stipo" name="tipo" required maxLength={200} defaultValue="senha" autoComplete="off" />
-      <label htmlFor="grupo">Grupo que pode mostrar</label>
-      <input id="grupo" name="grupo_leitura" required maxLength={200} autoComplete="off" />
-      <label htmlFor="valor">Valor</label>
-      <input id="valor" name="valor" type="password" required autoComplete="new-password" />
-      {falha && <Aviso erro>{explicar(falha)}</Aviso>}
+      <Campo campos={campos} rotulo="Rótulo" id="rotulo" name="rotulo" maxLength={200} autoComplete="off" />
+      <Campo campos={campos} rotulo="Tipo" id="stipo" name="tipo" maxLength={200} defaultValue="senha" autoComplete="off" />
+      <Campo campos={campos} rotulo="Grupo que pode mostrar" id="grupo" name="grupo_leitura" maxLength={200} autoComplete="off" />
+      <Campo campos={campos} rotulo="Valor" id="valor" name="valor" type="password" autoComplete="new-password" />
+      {falha && <Falha erro={falha} />}
       <div className="acoes">
-        <button className="principal" disabled={enviando}>Guardar no cofre</button>
+        <Envio className="principal" ocupado={enviando} fazendo="Guardando…">Guardar no cofre</Envio>
       </div>
     </form>
   )
 }
 
 function Trocar({ s, fechar, feito }: { s: Segredo; fechar: () => void; feito: (g: Guardado) => void }) {
-  const [erro, setErro] = useState<string>()
+  const [erro, setErro] = useState<unknown>()
   const [enviando, setEnviando] = useState(false)
+  const campos = useCampos({ valor: valorValido })
   return (
     <Dialogo titulo={`Trocar ${s.rotulo}`} fechar={fechar}>
       <form
+        noValidate
         onSubmit={async (e) => {
           e.preventDefault()
+          if (!campos.conferir(e.currentTarget)) return
           setEnviando(true)
           try {
             feito(await api<Guardado>('PUT', `/segredos/${s.id}/valor`, { valor: new FormData(e.currentTarget).get('valor') }))
           } catch (x) {
-            setErro(explicar(x))
+            setErro(x)
             setEnviando(false)
           }
         }}
       >
-        <label htmlFor="novo-valor">Novo valor</label>
-        <input id="novo-valor" name="valor" type="password" required autoComplete="new-password" autoFocus />
-        {erro && <Aviso erro>{erro}</Aviso>}
+        <Campo campos={campos} rotulo="Novo valor" id="novo-valor" name="valor" type="password" autoComplete="new-password" autoFocus />
+        {!!erro && <Falha erro={erro} />}
         <div className="acoes">
-          <button className="principal" disabled={enviando}>Trocar valor</button>
+          <Envio className="principal" ocupado={enviando} fazendo="Trocando…">Trocar valor</Envio>
           <button type="button" onClick={fechar}>Cancelar</button>
         </div>
       </form>

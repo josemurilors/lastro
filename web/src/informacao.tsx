@@ -1,7 +1,7 @@
-import { useContext, useState } from 'react'
-import { api, type Documento, explicar, type Informacao, type Salvo } from './api'
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { api, type Documento, type Informacao, type Salvo } from './api'
 import { abre, acharCanal, quemVe, requisitos } from './canais'
-import { Aviso, Dialogo, hora, Link, nome, quando, Situacao, useDados } from './comum'
+import { Dialogo, Envio, Falha, hora, Link, nome, quando, Situacao, useDados } from './comum'
 import { Conteudo } from './conteudo'
 import { App } from './contexto'
 import { Diff } from './diff'
@@ -16,13 +16,15 @@ export function Item({ info, canalId, editando, editar, salvo, arquivar, inteira
   editando: boolean
   editar: (v: boolean) => void
   salvo: (r: Salvo) => void
-  arquivar?: () => void
+  arquivar?: () => Promise<void>
   inteira?: boolean
 }) {
   const [diff, setDiff] = useState(false)
   const [tudo, setTudo] = useState(false)
   const [mover, setMover] = useState(false)
   const [copiado, setCopiado] = useState('')
+  const [arquivando, setArquivando] = useState(false)
+  const [falha, setFalha] = useState<unknown>()
   const longa = !inteira && info.conteudo.split('\n').length > 20
 
   return (
@@ -38,23 +40,45 @@ export function Item({ info, canalId, editando, editar, salvo, arquivar, inteira
           <span className="acoes-info">
             <button type="button" aria-label={`Editar ${info.titulo}`} onClick={() => editar(true)}>Editar</button>
             <Link className="botao" para={`/documentos/${info.id}/historico`} aria-label={`Histórico de ${info.titulo}`}>Histórico</Link>
-            <button
-              type="button"
-              aria-label={`Copiar link de ${info.titulo}`}
-              onClick={() =>
-                navigator.clipboard.writeText(`${location.origin}/documentos/${info.id}`).then(
-                  () => setCopiado('Link copiado'),
-                  () => setCopiado('Não deu para copiar'),
-                )
-              }
-            >
-              {copiado || 'Copiar link'}
-            </button>
-            <button type="button" aria-label={`Mover ${info.titulo}`} onClick={() => setMover(true)}>Mover</button>
-            {arquivar && <button type="button" aria-label={`Arquivar ${info.titulo}`} onClick={arquivar}>Arquivar</button>}
+            <Mais titulo={info.titulo}>
+              {(fechar) => (
+                <>
+                  <button
+                    type="button"
+                    aria-label={`Copiar link de ${info.titulo}`}
+                    onClick={() =>
+                      navigator.clipboard.writeText(`${location.origin}/documentos/${info.id}`).then(
+                        () => setCopiado('Link copiado'),
+                        () => setCopiado('Não deu para copiar'),
+                      )
+                    }
+                  >
+                    {copiado || 'Copiar link'}
+                  </button>
+                  <button type="button" aria-label={`Mover ${info.titulo}`} onClick={() => (fechar(), setMover(true))}>Mover</button>
+                  {arquivar && (
+                    <Envio
+                      type="button"
+                      ocupado={arquivando}
+                      fazendo="Arquivando…"
+                      aria-label={`${arquivando ? 'Arquivando' : 'Arquivar'} ${info.titulo}`}
+                      onClick={async () => {
+                        setArquivando(true)
+                        setFalha(undefined)
+                        await arquivar().catch(setFalha)
+                        setArquivando(false)
+                      }}
+                    >
+                      Arquivar
+                    </Envio>
+                  )}
+                </>
+              )}
+            </Mais>
           </span>
         )}
       </header>
+      {!!falha && <Falha erro={falha} />}
       {diff && (
         <Previa id={info.id} numero={info.numero}>
           editado por {nome(info.editor)} em {quando(info.atualizado_em)}
@@ -77,6 +101,43 @@ export function Item({ info, canalId, editando, editar, salvo, arquivar, inteira
       )}
       {mover && <Mover id={info.id} de={canalId} fechar={() => setMover(false)} />}
     </article>
+  )
+}
+
+/** Ações menos usadas. `fechar` devolve o foco ao botão, para um diálogo aberto em seguida voltar a ele. */
+function Mais({ titulo, children }: { titulo: string; children: (fechar: () => void) => ReactNode }) {
+  const [aberto, setAberto] = useState(false)
+  const ref = useRef<HTMLSpanElement>(null)
+  const botao = useRef<HTMLButtonElement>(null)
+  const fechar = () => {
+    botao.current!.focus()
+    setAberto(false)
+  }
+  // Clique fora: o Safari não foca botão, então só a perda de foco não basta.
+  useEffect(() => {
+    if (!aberto) return
+    const fora = (e: PointerEvent) => !ref.current!.contains(e.target as Node) && setAberto(false)
+    addEventListener('pointerdown', fora)
+    return () => removeEventListener('pointerdown', fora)
+  }, [aberto])
+  return (
+    <span
+      className="mais-acoes"
+      ref={ref}
+      onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setAberto(false)}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !aberto) return
+        e.preventDefault()
+        e.stopPropagation()
+        fechar()
+      }}
+    >
+      <button type="button" ref={botao} aria-expanded={aberto} aria-label={`Mais ações de ${titulo}`} onClick={() => setAberto(!aberto)}>Mais</button>
+      {aberto && (
+        // Na informação mais nova a lista passaria do fim da rolagem e ficaria cortada.
+        <span className="lista-mais" ref={(e) => e?.scrollIntoView({ block: 'nearest' })}>{children(fechar)}</span>
+      )}
+    </span>
   )
 }
 
@@ -105,7 +166,8 @@ export function Previa({ id, numero, children }: { id: number; numero: number; c
 
 function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void }) {
   const { categorias, atualizar } = useContext(App)
-  const [erro, setErro] = useState<string>()
+  const [erro, setErro] = useState<unknown>()
+  const [movendo, setMovendo] = useState(false)
   return (
     <Dialogo titulo="Mover informação" fechar={fechar}>
       <form
@@ -117,12 +179,14 @@ function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void 
           const antes = requisitos(origem.grupo.grupo_leitura, origem.canal.grupo_leitura)
           const depois = requisitos(destino.grupo.grupo_leitura, destino.canal.grupo_leitura)
           if (abre(antes, depois) && !confirm(`1 informação passa a ser vista por ${quemVe(depois)}. As senhas continuam só para quem já podia vê-las. Mover mesmo assim?`)) return
+          setMovendo(true)
           try {
             await api('PUT', `/documentos/${id}/canal`, { canal_id: para })
             atualizar()
             fechar()
           } catch (x) {
-            setErro(explicar(x))
+            setErro(x)
+            setMovendo(false)
           }
         }}
       >
@@ -134,9 +198,9 @@ function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void 
             </optgroup>
           ))}
         </select>
-        {erro && <Aviso erro>{erro}</Aviso>}
+        {!!erro && <Falha erro={erro} />}
         <div className="acoes">
-          <button className="principal">Mover</button>
+          <Envio className="principal" ocupado={movendo} fazendo="Movendo…">Mover</Envio>
           <button type="button" onClick={fechar}>Cancelar</button>
         </div>
       </form>

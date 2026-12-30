@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, ErroApi, explicar } from './api'
-import { Aviso, Dialogo } from './comum'
+import { Aviso, Dialogo, Envio } from './comum'
 
 /**
  * Botão Mostrar. O valor vive só no estado deste componente: some em 30 s, ao trocar de aba e ao
@@ -11,6 +11,7 @@ export function Revelar({ id, rotulo }: { id: string; rotulo: string }) {
   const [erro, setErro] = useState<string>()
   const [pedirSenha, setPedirSenha] = useState<'mostrar' | 'copiar'>()
   const [copiado, setCopiado] = useState('')
+  const [buscando, setBuscando] = useState<'mostrar' | 'copiar'>()
 
   useEffect(() => {
     if (valor === undefined) return
@@ -28,6 +29,7 @@ export function Revelar({ id, rotulo }: { id: string; rotulo: string }) {
   async function buscar(para: 'mostrar' | 'copiar') {
     setErro(undefined)
     setCopiado('')
+    setBuscando(para)
     try {
       const { valor } = await api<{ valor: string }>('POST', `/segredos/${id}/revelar`)
       if (para === 'mostrar') setValor(valor)
@@ -39,18 +41,20 @@ export function Revelar({ id, rotulo }: { id: string; rotulo: string }) {
     } catch (e) {
       if (e instanceof ErroApi && e.status === 428) setPedirSenha(para)
       else setErro(explicar(e))
+    } finally {
+      setBuscando(undefined)
     }
   }
 
   return (
     <>
       {valor === undefined ? <span aria-hidden="true">••••••</span> : <output aria-label={`valor de ${rotulo}`}>{valor}</output>}
-      <button type="button" aria-label={`${valor === undefined ? 'Mostrar' : 'Esconder'} ${rotulo}`} onClick={() => (valor === undefined ? void buscar('mostrar') : setValor(undefined))}>
+      <Envio type="button" ocupado={buscando === 'mostrar'} fazendo="Abrindo…" aria-label={`${buscando === 'mostrar' ? 'Abrindo' : valor === undefined ? 'Mostrar' : 'Esconder'} ${rotulo}`} onClick={() => (valor === undefined ? void buscar('mostrar') : setValor(undefined))}>
         {valor === undefined ? 'Mostrar' : 'Esconder'}
-      </button>
-      <button type="button" aria-label={`Copiar ${rotulo}`} onClick={() => void buscar('copiar')}>
+      </Envio>
+      <Envio type="button" ocupado={buscando === 'copiar'} fazendo="Copiando…" aria-label={`${buscando === 'copiar' ? 'Copiando' : 'Copiar'} ${rotulo}`} onClick={() => void buscar('copiar')}>
         Copiar
-      </button>
+      </Envio>
       <span role="status">{copiado}</span>
       {erro && <span role="alert">{erro}</span>}
       {pedirSenha && (
@@ -93,7 +97,7 @@ function Confirmar({ fechar, feito }: { fechar: () => void; feito: () => void })
         <input id="confirmar" name="senha" type="password" autoComplete="current-password" required autoFocus />
         {erro && <Aviso erro>{erro}</Aviso>}
         <div className="acoes">
-          <button className="principal" disabled={enviando}>Confirmar</button>
+          <Envio className="principal" ocupado={enviando} fazendo="Confirmando…">Confirmar</Envio>
           <button type="button" onClick={fechar}>Cancelar</button>
         </div>
       </form>

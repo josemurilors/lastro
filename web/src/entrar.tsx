@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api, type Eu, explicar, ErroApi } from './api'
-import { Aviso } from './comum'
+import { Aviso, Envio } from './comum'
 
 export function Entrar({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }) {
   const [local, setLocal] = useState(!ad)
@@ -28,7 +28,7 @@ export function Entrar({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }
       <input id="senha" name="senha" type="password" autoComplete="current-password" required />
       {erro && <Aviso erro>{erro}</Aviso>}
       <div className="acoes">
-        <button className="principal" disabled={enviando}>Entrar</button>
+        <Envio className="principal" ocupado={enviando} fazendo="Entrando…">Entrar</Envio>
         {ad && (
           <button type="button" className="ligacao" onClick={() => setLocal(!local)}>
             {local ? 'Entrar com conta do domínio' : 'Entrar com conta local'}

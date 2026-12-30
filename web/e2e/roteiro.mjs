@@ -9,11 +9,12 @@ const LARGURAS = [[1440, 900], [1024, 768], [390, 844]]
 const problemas = []
 const esperados = new Map()
 const contrasteIncerto = new Set()
+let quedaProvocada = false
 
 const navegador = await chromium.launch()
 
-async function sessao() {
-  const contexto = await navegador.newContext({ baseURL: BASE, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+async function sessao(extra) {
+  const contexto = await navegador.newContext({ baseURL: BASE, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, ...extra })
   await contexto.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE })
   await contexto.addInitScript(() => addEventListener('securitypolicyviolation', (e) => console.error(`CSP: ${e.violatedDirective} ${e.blockedURI}`)))
   const pagina = await contexto.newPage()
@@ -23,6 +24,7 @@ async function sessao() {
     // O navegador anota toda resposta de erro; estas o roteiro provoca de propósito.
     const status = m.text().match(/status of (401|404|409|422|428|503)/)?.[1]
     if (status) esperados.set(status, (esperados.get(status) ?? 0) + 1)
+    else if (quedaProvocada && m.text().includes('net::ERR_FAILED')) return
     else problemas.push(`console: ${m.text()}`)
   })
   pagina.on('pageerror', (e) => problemas.push(`exceção: ${e.message}`))
@@ -59,10 +61,11 @@ async function acessivel(p, tela) {
     for (const n of v.nodes) contrasteIncerto.add(n.any[0]?.data?.messageKey ?? 'sem motivo')
 }
 
-async function capturar(p, tela) {
+/** `parada`: esperar a rede sossegar antes; falso quando há pedido retido de propósito. */
+async function capturar(p, tela, parada = true) {
   for (const [width, height] of LARGURAS) {
     await p.setViewportSize({ width, height })
-    await p.waitForLoadState('networkidle')
+    if (parada) await p.waitForLoadState('networkidle')
     const sobra = await p.evaluate(() =>
       [document.documentElement, ...document.querySelectorAll('.centro, .lateral, .painel, .rolagem-canal, .folha, .pe, dialog[open]')]
         .filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName))
@@ -492,10 +495,282 @@ async function teclado(p) {
   passo('trocar a senha pelo teclado: erros no campo, outra sessão cai, só a nova entra')
 }
 
+/** Servidor atrasado de propósito: segura os pedidos deste método e caminho até `soltar`. */
+async function segurar(p, metodo, caminho) {
+  let abrir
+  const portao = new Promise((r) => (abrir = r))
+  const pedidos = []
+  const casa = (url) => caminho.test(url.pathname)
+  await p.route(casa, async (rota) => {
+    if (rota.request().method() !== metodo) return rota.fallback()
+    pedidos.push(rota.request())
+    await portao
+    await rota.continue().catch(() => {}) // o navegador pode ter cancelado
+  })
+  return {
+    pedidos,
+    soltar: async () => {
+      abrir()
+      await p.unroute(casa)
+    },
+  }
+}
+
+/** O botão diz o que está fazendo, avisa que está ocupado e não aceita outro clique. */
+async function ocupado(l) {
+  await l.waitFor()
+  assert.equal(await l.getAttribute('aria-busy'), 'true')
+  assert.ok(await l.isDisabled(), 'botão ocupado continua clicável')
+}
+
+/** Texto ligado ao campo por `aria-describedby`. */
+const descricao = (l) =>
+  l.evaluate((e) => (e.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' '))
+
+async function invalido(l, esperado) {
+  await l.page().waitForFunction((e) => e.getAttribute('aria-invalid') === 'true', await l.elementHandle())
+  assert.match(await descricao(l), esperado)
+}
+
+async function espera(p) {
+  const aviso = (q, texto) => q.getByRole('status').filter({ hasText: texto }).first()
+
+  // Entrar.
+  await p.goto('/')
+  await campo(p, 'Usuário').waitFor()
+  await entrar(p)
+  let preso
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+
+  // 1. Caixa: um envio só, e o que se digita durante o envio fica, mesmo trocando de canal.
+  const caixa = campo(p, 'Escrever em #geral')
+  preso = await segurar(p, 'POST', /\/api\/documentos$/)
+  await caixa.fill('Mensagem com servidor lento')
+  await caixa.press('Enter')
+  await ocupado(botao(p, 'Enviando…'))
+  assert.ok(await botao(p, 'Nova informação em blocos').isDisabled(), '+ durante o envio duplicaria o texto')
+  await caixa.press('Enter')
+  await caixa.press('Shift+Enter')
+  await caixa.pressSequentially('rascunho seguinte')
+  await irAoCanal(p, 'avisos')
+  await irAoCanal(p, 'geral')
+  await ocupado(botao(p, 'Enviando…'))
+  await caixa.press('Enter')
+  assert.equal(preso.pedidos.length, 1, 'envio duplicado')
+  await preso.soltar()
+  await visivel(info(p, 'Mensagem com servidor lento'))
+  await visivel(botao(p, 'Enviar'))
+  assert.equal(await caixa.inputValue(), 'rascunho seguinte')
+
+  preso = await segurar(p, 'POST', /\/api\/documentos$/)
+  await caixa.press('Enter')
+  await irAoCanal(p, 'avisos')
+  const chegou = p.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/documentos'))
+  await preso.soltar()
+  await chegou
+  await irAoCanal(p, 'geral')
+  await visivel(info(p, 'rascunho seguinte'))
+  assert.equal(await caixa.inputValue(), '', 'o que foi enviado voltou para a caixa')
+  passo('caixa: Enviando…, um pedido só, sem perder o que se digita nem ao trocar de canal')
+
+  // 2. Demora de 10 s: leitura se cancela; gravação não é abortada nem repetida.
+  preso = await segurar(p, 'GET', /\/api\/usuarios$/)
+  await lateral(p).getByRole('link', { name: 'Pessoas' }).click()
+  await visivel(aviso(p, 'O servidor está demorando a responder'))
+  await capturar(p, 'demora-leitura', false)
+  await botao(p, 'Cancelar o pedido').click()
+  await visivel(p.getByRole('alert').filter({ hasText: 'Cancelado' }))
+  await preso.soltar()
+  await botao(p, 'Tentar de novo').click()
+  await visivel(p.getByRole('table'))
+
+  await irAoCanal(p, 'geral')
+  preso = await segurar(p, 'POST', /\/api\/documentos$/)
+  await caixa.fill('Gravação que demora')
+  await caixa.press('Enter')
+  await visivel(aviso(p, 'Pode já ter sido salvo'))
+  assert.equal(await botao(p, 'Cancelar o pedido').count(), 0, 'gravação não pode ser abortada')
+  assert.equal(await ligacao(p, 'Conferir em outra aba').first().getAttribute('target'), '_blank')
+  assert.equal(await caixa.inputValue(), 'Gravação que demora')
+  await capturar(p, 'demora-gravacao', false)
+  await preso.soltar()
+  await visivel(info(p, 'Gravação que demora'))
+  await aviso(p, 'Pode já ter sido salvo').waitFor({ state: 'detached' })
+  assert.equal(preso.pedidos.length, 1)
+
+  // Conexão que cai no meio da gravação.
+  quedaProvocada = true
+  let tentativas = 0
+  await p.route(/\/api\/documentos$/, (rota) => (rota.request().method() === 'POST' ? (tentativas++, rota.abort()) : rota.fallback()))
+  await caixa.fill('Gravação sem resposta')
+  await caixa.press('Enter')
+  await visivel(p.getByRole('alert').filter({ hasText: 'pode já ter sido salvo' }))
+  await visivel(ligacao(p, 'Conferir em outra aba'))
+  await p.waitForTimeout(1500)
+  assert.equal(tentativas, 1, 'tentou de novo sozinho')
+  assert.equal(await caixa.inputValue(), 'Gravação sem resposta')
+  await p.unroute(/\/api\/documentos$/)
+  quedaProvocada = false
+  await caixa.fill('')
+  passo('demora: aviso em 10 s, leitura cancelável, gravação sem abortar nem repetir')
+
+  // 3. Botões ocupados e reação ao toque.
+  const nova = await sessao()
+  await nova.goto('/')
+  preso = await segurar(nova, 'POST', /\/api\/sessao\/local$/)
+  await entrar(nova)
+  await ocupado(botao(nova, 'Entrando…'))
+  await preso.soltar()
+  await visivel(nova.getByRole('heading', { level: 1, name: 'geral' }))
+  await nova.context().close()
+  await botao(p, '+ Novo grupo').click()
+  await campo(p, 'Nome').fill('Plantão')
+  preso = await segurar(p, 'POST', /\/api\/categorias$/)
+  await botao(p, 'Salvar').click()
+  await ocupado(botao(p, 'Salvando…'))
+  await campo(p, 'Nome').press('Enter')
+  assert.equal(preso.pedidos.length, 1)
+  await preso.soltar()
+  await p.getByRole('dialog').waitFor({ state: 'detached' })
+
+  await botao(p, 'Nova informação em blocos').click()
+  const form = p.getByRole('form', { name: 'Nova informação' })
+  await campo(form, 'Título').fill('Pelo editor, devagar')
+  await campo(form, 'Texto do bloco 1').fill('texto')
+  preso = await segurar(p, 'POST', /\/api\/documentos$/)
+  await botao(form, 'Enviar').click()
+  await ocupado(botao(form, 'Enviando…'))
+  await preso.soltar()
+  await visivel(info(p, 'Pelo editor, devagar'))
+
+  const enviar = botao(p, 'Enviar')
+  const filtro = () => enviar.evaluate((e) => [getComputedStyle(e).filter, getComputedStyle(e).transitionDuration])
+  await enviar.hover()
+  assert.equal((await filtro())[0], 'none')
+  await p.mouse.down()
+  const [apertado, transicao] = await filtro()
+  await p.mouse.up()
+  assert.notEqual(apertado, 'none', 'sem reação ao apertar')
+  assert.equal(transicao, '0s')
+  await p.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal((await filtro())[1], '0s')
+  await p.emulateMedia({ reducedMotion: null })
+  passo('botões: texto e aria-busy enquanto processa, reação imediata ao apertar')
+
+  // 4. Cada campo é conferido ao sair dele.
+  let pedidos = 0
+  const contar = (r) => r.method() === 'POST' && (pedidos += 1)
+  p.on('request', contar)
+  await botao(p, '+ Novo grupo').click()
+  const dialogo = p.getByRole('dialog')
+  await campo(dialogo, 'Nome').press('Tab')
+  await invalido(campo(dialogo, 'Nome'), /Dê um nome.*Ex\./)
+  const quem = campo(dialogo, 'Quem vê (grupo do AD)')
+  await quem.fill('   ')
+  await quem.press('Tab')
+  await invalido(quem, /Ex\.: lastro-redes/)
+  await botao(dialogo, 'Salvar').click()
+  assert.ok(await campo(dialogo, 'Nome').evaluate((e) => e === document.activeElement), 'foco não foi para o campo errado')
+  await capturar(p, 'campos-grupo')
+  await campo(dialogo, 'Nome').fill('x'.repeat(100))
+  await campo(dialogo, 'Nome').press('Tab')
+  await quem.fill('')
+  await quem.press('Tab')
+  assert.equal(await campo(dialogo, 'Nome').getAttribute('aria-invalid'), 'false')
+  assert.equal(await quem.getAttribute('aria-invalid'), 'false')
+  await botao(dialogo, 'Cancelar').click()
+  await botao(p, 'Novo canal em Obras').click()
+  await campo(p, 'Nome').press('Tab')
+  await invalido(campo(p, 'Nome'), /Dê um nome/)
+  await botao(p.getByRole('dialog'), 'Cancelar').click()
+
+  await lateral(p).getByRole('link', { name: 'Segredos' }).click()
+  await visivel(p.getByRole('heading', { name: 'Guardar segredo' }))
+  for (const [nome, erro] of [['Rótulo', /Ex\.: /], ['Grupo que pode mostrar', /Ex\.: lastro-redes/]]) {
+    await campo(p, nome).press('Tab')
+    await invalido(campo(p, nome), erro)
+  }
+  const valor = p.getByLabel('Valor', { exact: true })
+  await valor.focus()
+  await valor.press('Tab')
+  await invalido(valor, /Digite o valor/)
+  await botao(p, 'Guardar no cofre').click()
+  assert.equal(pedidos, 0, 'formulário inválido foi enviado')
+  p.off('request', contar)
+  await capturar(p, 'campos-segredo')
+  await campo(p, 'Rótulo').fill('Impressora do térreo')
+  await campo(p, 'Grupo que pode mostrar').fill('lastro-redes')
+  await valor.fill('Valor-Que-Nao-Repete-93')
+  await valor.press('Tab')
+  assert.equal(await valor.getAttribute('aria-invalid'), 'false')
+  assert.ok(!(await p.locator('body').innerText()).includes('Nao-Repete'), 'valor repetido na tela')
+  preso = await segurar(p, 'POST', /\/api\/segredos$/)
+  await botao(p, 'Guardar no cofre').click()
+  await ocupado(botao(p, 'Guardando…'))
+  await preso.soltar()
+  await visivel(p.getByText('Guardado.'))
+  assert.equal(await campo(p, 'Rótulo').getAttribute('aria-invalid'), 'false')
+  await botao(p, 'Trocar Impressora do térreo').click()
+  const troca = p.getByRole('dialog')
+  await troca.getByLabel('Novo valor').press('Tab')
+  await invalido(troca.getByLabel('Novo valor'), /Digite o valor/)
+  await botao(troca, 'Cancelar').click()
+  passo('campos: conferidos ao sair, erro ligado ao campo, sem repetir a senha')
+
+  // 5. Editar e Histórico à vista; o resto em Mais.
+  await irAoCanal(p, 'geral')
+  const alvo = info(p, 'Gravação que demora')
+  await alvo.hover()
+  await visivel(botao(alvo, 'Editar Gravação que demora'))
+  await visivel(ligacao(alvo, 'Histórico de Gravação que demora'))
+  const mais = botao(alvo, 'Mais ações de Gravação que demora')
+  const copiar = botao(alvo, 'Copiar link de Gravação que demora')
+  assert.equal(await mais.getAttribute('aria-expanded'), 'false')
+  assert.equal(await copiar.count(), 0)
+  await mais.focus()
+  await p.keyboard.press('Enter')
+  assert.equal(await mais.getAttribute('aria-expanded'), 'true')
+  await visivel(botao(alvo, 'Mover Gravação que demora'))
+  await visivel(botao(alvo, 'Arquivar Gravação que demora'))
+  await capturar(p, 'mais')
+  await mais.focus()
+  await p.keyboard.press('Tab')
+  assert.ok(await copiar.evaluate((e) => e === document.activeElement))
+  await p.keyboard.press('Escape')
+  await copiar.waitFor({ state: 'detached' })
+  assert.ok(await mais.evaluate((e) => e === document.activeElement), 'Esc não devolveu o foco')
+  await mais.click()
+  await p.locator('.canal-topo h1').click()
+  await copiar.waitFor({ state: 'detached' })
+  passo('Mais: teclado, Esc devolve o foco, clique fora fecha')
+
+  const toque = await sessao({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  await toque.goto('/')
+  await entrar(toque)
+  const nele = info(toque, 'Gravação que demora')
+  const maisToque = botao(nele, 'Mais ações de Gravação que demora')
+  await maisToque.tap()
+  assert.ok((await botao(nele, 'Mover Gravação que demora').boundingBox()).height >= 44)
+  await acessivel(toque, 'mais no toque')
+  await toque.screenshot({ path: `${CAPTURAS}/mais-toque-390.png` })
+  await botao(nele, 'Mover Gravação que demora').tap()
+  await botao(toque.getByRole('dialog'), 'Cancelar').tap()
+  await toque.getByRole('dialog').waitFor({ state: 'detached' })
+  assert.ok(await maisToque.evaluate((e) => e === document.activeElement), 'diálogo não devolveu o foco para Mais')
+  await maisToque.tap()
+  preso = await segurar(toque, 'PUT', /\/arquivado$/)
+  await botao(nele, 'Arquivar Gravação que demora').tap()
+  await ocupado(botao(nele, 'Arquivando Gravação que demora'))
+  await preso.soltar()
+  await visivel(toque.getByText('“Gravação que demora” arquivada.'))
+  await toque.context().close()
+  passo('Mais no toque: alvos de 44 px, Mover e Arquivar')
+}
+
 const modo = process.argv[2]
 const pagina = await sessao()
 try {
-  await { 'sem-cofre': semCofre, completo, teclado }[modo](pagina)
+  await { 'sem-cofre': semCofre, completo, espera, teclado }[modo](pagina)
 } catch (e) {
   problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
   await pagina.screenshot({ path: `${CAPTURAS}/falha.png` })
