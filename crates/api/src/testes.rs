@@ -1316,6 +1316,14 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         false,
     );
     caso("delete", "/sessao", "/sessao".into(), None, false);
+    let troca = json!({ "atual": "x", "nova": "uma senha bem comprida" });
+    caso(
+        "post",
+        "/sessao/senha",
+        "/sessao/senha".into(),
+        Some(troca),
+        false,
+    );
 
     for (metodo, rota) in crate::ROTAS {
         assert!(
@@ -1530,5 +1538,132 @@ async fn informacoes_do_canal_em_ordem_de_criacao_e_mover() {
     assert_eq!(
         auditadas,
         ["canal.alterado", "canal.criado", "documento.movido"]
+    );
+}
+
+/// Outra API sobre o mesmo banco, como depois de `infra/conta-local.sh` reiniciar o serviço.
+fn com_outro_arquivo(a: &Ambiente, senha: &str) -> Ambiente {
+    let estado = Arc::new(Estado::novo(Config {
+        pool: a.estado.cfg.pool.clone(),
+        cofre: Cofre::novo(String::new(), PathBuf::new(), PathBuf::new()),
+        diretorio: None,
+        local: Some(ContaLocal {
+            login: "local".into(),
+            hash: crate::sessao::hash_senha(senha).unwrap(),
+        }),
+        chave_hmac: a.estado.cfg.chave_hmac.clone(),
+        grupo_acesso: "equipe".into(),
+        grupo_admin: "equipe-admin".into(),
+    }));
+    Ambiente {
+        app: crate::app(estado.clone(), &std::env::temp_dir()),
+        estado,
+        ad: a.ad.clone(),
+        raiz: a.raiz.clone(),
+    }
+}
+
+async fn trocar(c: &Cliente, atual: &str, nova: &str) -> (StatusCode, Value) {
+    let corpo = json!({ "atual": atual, "nova": nova });
+    let (status, v, _) = c.pedir("POST", "/sessao/senha", Some(corpo)).await;
+    (status, v)
+}
+
+async fn entra(a: &Ambiente, senha: &str) -> Result<(), StatusCode> {
+    Cliente::entrar(a, "/sessao/local", "local", senha)
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn trocar_a_senha_da_conta_local() {
+    const NOVA: &str = "outra senha da conta local";
+    let a = ambiente().await;
+    let eu = Cliente::local(&a).await;
+    let outra = Cliente::local(&a).await;
+    let ana = Cliente::ad(&a, "ana").await;
+
+    // Recusas que não trocam nada.
+    for (atual, nova, campo) in [
+        (SENHA_LOCAL, "curta", "nova"),
+        (SENHA_LOCAL, SENHA_LOCAL, "nova"),
+        ("senha errada", NOVA, "atual"),
+    ] {
+        let (status, v) = trocar(&eu, atual, nova).await;
+        assert_eq!(
+            (status.as_u16(), v["campo"].as_str()),
+            (422, Some(campo)),
+            "{v}"
+        );
+    }
+    let (status, v) = trocar(&ana, "senha-ana", NOVA).await;
+    assert_eq!(status, 422);
+    assert!(v["erro"].as_str().unwrap().contains("AD"), "{v}");
+    let mut sem_csrf = eu.clone();
+    sem_csrf.csrf = None;
+    assert_eq!(trocar(&sem_csrf, SENHA_LOCAL, NOVA).await.0, 403);
+    assert_eq!(entra(&a, SENHA_LOCAL).await, Ok(()));
+
+    let (status, v) = trocar(&eu, SENHA_LOCAL, NOVA).await;
+    assert_eq!(status, 204, "{v}");
+    assert_eq!(entra(&a, SENHA_LOCAL).await, Err(StatusCode::UNAUTHORIZED));
+    assert_eq!(entra(&a, NOVA).await, Ok(()));
+    // A sessão que trocou continua; as outras da conta caem, as de outras pessoas não.
+    assert_eq!(eu.pedir("GET", "/sessao", None).await.0, 200);
+    assert_eq!(outra.pedir("GET", "/sessao", None).await.0, 401);
+    assert_eq!(ana.pedir("GET", "/sessao", None).await.0, 200);
+    assert_eq!(eu.confirmar(SENHA_LOCAL).await, 401);
+    assert_eq!(eu.confirmar(NOVA).await, 204);
+
+    let trilha = eu.get("/auditoria").await.to_string();
+    assert!(trilha.contains("senha.trocada"), "{trilha}");
+    for proibido in ["argon2", SENHA_LOCAL, NOVA] {
+        assert!(!trilha.contains(proibido), "{proibido} na auditoria");
+    }
+
+    // Se o banco não responde pela senha trocada, ninguém entra pela do arquivo.
+    sqlx::query("REVOKE SELECT ON senha_local FROM lastro_app")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    for senha in [SENHA_LOCAL, NOVA] {
+        assert_eq!(
+            entra(&a, senha).await,
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+    }
+    sqlx::query("GRANT SELECT ON senha_local TO lastro_app")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+
+    // Arquivo refeito para recuperar o acesso: ele volta a valer e a senha do banco não serve.
+    let b = com_outro_arquivo(&a, "senha de recuperacao");
+    assert_eq!(entra(&b, NOVA).await, Err(StatusCode::UNAUTHORIZED));
+    assert_eq!(entra(&b, "senha de recuperacao").await, Ok(()));
+    // E dali se troca de novo.
+    let eu = Cliente::entrar(&b, "/sessao/local", "local", "senha de recuperacao")
+        .await
+        .unwrap();
+    assert_eq!(trocar(&eu, "senha de recuperacao", NOVA).await.0, 204);
+    assert_eq!(entra(&b, NOVA).await, Ok(()));
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn trocar_senha_conta_no_limite_de_tentativas() {
+    let a = ambiente().await;
+    let eu = Cliente::local(&a).await;
+    for _ in 0..5 {
+        assert_eq!(trocar(&eu, "errada", "outra senha comprida").await.0, 422);
+    }
+    assert_eq!(
+        trocar(&eu, SENHA_LOCAL, "outra senha comprida").await.0,
+        429
+    );
+    assert_eq!(
+        entra(&a, SENHA_LOCAL).await,
+        Err(StatusCode::TOO_MANY_REQUESTS)
     );
 }

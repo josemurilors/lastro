@@ -65,6 +65,8 @@ O código, o Compose e o banco são os mesmos; muda o `.env` (veja [.env.example
 
 **O login da conta local não pode existir no AD.** Com o mesmo login, a pessoa do AD não consegue entrar.
 
+**Senha da conta local:** troque pelo painel, em **Trocar senha** (ao lado de Sair). As outras sessões da conta caem. O banco guarda só o hash, e ele vale enquanto `segredos/conta_local` for o mesmo arquivo. **Esqueceu a senha?** Rode `infra/conta-local.sh <login>`: o arquivo novo volta a valer.
+
 **Cofre:** ponha `COMPOSE_PROFILES=cofre` no `.env`, rode `docker compose up -d` e, uma vez, `infra/iniciar-cofre.sh`. Sem ele, as rotas de segredos respondem 503 e o resto funciona. Com o perfil fora do `.env`, o `docker compose down` não alcança o contêiner do cofre: use `--profile cofre`.
 
 **AD:** além das variáveis, ponha a senha da conta de leitura em `segredos/senha_ldap` e a CA do domínio (PEM) em `segredos/ldap_ca`. A API confere as contas a cada 5 minutos; AD fora do ar não desativa ninguém.
@@ -162,7 +164,7 @@ Tudo em `/api`, JSON, cookie `__Host-` e cabeçalho `x-csrf` nas escritas (menos
 | Método e rota | Função |
 | --- | --- |
 | `POST /sessao`, `/sessao/local` | entrar pelo AD ou pela conta local |
-| `GET`, `DELETE /sessao`; `POST /sessao/confirmar` | quem sou, sair, confirmar senha |
+| `GET`, `DELETE /sessao`; `POST /sessao/confirmar`, `/sessao/senha` | quem sou, sair, confirmar senha, trocar a senha local |
 | `GET /config` | público: se há AD e cofre |
 | `/canais`, `/categorias`; `GET /canais/{id}/informacoes` | listar (só o visível), administrar, ler um canal |
 | `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler |

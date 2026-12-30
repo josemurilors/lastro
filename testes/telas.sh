@@ -21,7 +21,8 @@ printf 'services:\n  caddy:\n    ports: !override ["127.0.0.1:18080:80", "127.0.
 infra/preparar.sh
 SENHA=$(openssl rand -hex 16)
 printf '%s\n%s\n' "$SENHA" "$SENHA" | infra/conta-local.sh plantao > /dev/null 2>&1
-export SENHA LOGIN=plantao URL=https://lastro.localhost:18443 CAPTURAS
+NOVA_SENHA=nova-$(openssl rand -hex 16)
+export SENHA NOVA_SENHA LOGIN=plantao URL=https://lastro.localhost:18443 CAPTURAS
 
 subir() {
   docker compose up -d --no-build > /dev/null 2> "$tmp/subir.log" || { cat "$tmp/subir.log" >&2; return 1; }
@@ -43,3 +44,13 @@ subir
 infra/iniciar-cofre.sh > /dev/null
 navegador completo
 navegador teclado
+# Nem hash nem senha em log nenhum.
+registros=$(docker compose logs --no-color)
+# shellcheck disable=SC2016 # o cifrão é literal: procura o começo de um hash
+for proibido in '$argon2' "$SENHA" "$NOVA_SENHA"; do
+  if [[ $registros == *"$proibido"* ]]; then
+    echo "FALHOU: senha ou hash nos logs" >&2
+    exit 1
+  fi
+done
+echo "ok   logs sem senha nem hash"

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import AxeBuilder from '@axe-core/playwright'
 import { chromium } from 'playwright'
 
-const { URL: BASE, LOGIN, SENHA, CAPTURAS } = process.env
+const { URL: BASE, LOGIN, SENHA, NOVA_SENHA, CAPTURAS } = process.env
 const SEGREDO = 'Cabo-Azul-7719'
 const LARGURAS = [[1440, 900], [1024, 768], [390, 844]]
 const problemas = []
@@ -440,6 +440,56 @@ async function teclado(p) {
   await tecla('Control+Enter')
   await visivel(info(p, 'Blocos pelo teclado').getByText('Ramal'))
   passo('só teclado: entrar, trocar de canal, enviar, editar, J/K/D/Esc//, + e blocos')
+
+  const outra = await sessao()
+  await outra.goto('/')
+  await entrar(outra)
+  await visivel(outra.getByRole('heading', { level: 1, name: 'geral' }))
+
+  await ate('Trocar senha')
+  await tecla('Enter')
+  const caixa = p.getByRole('dialog', { name: 'Trocar senha' })
+  await caixa.waitFor()
+  await visivel(caixa.getByText('Mínimo de 12 caracteres'))
+  await ate('Senha atual')
+  await digitar(SENHA)
+  await tecla('Tab')
+  await digitar('curta')
+  await tecla('Tab')
+  await visivel(caixa.getByText('Use pelo menos 12 caracteres'))
+  await digitar('outra coisa')
+  await tecla('Tab')
+  await visivel(caixa.getByText('As senhas não são iguais'))
+  const nova = caixa.getByLabel('Nova senha', { exact: true })
+  const repetida = caixa.getByLabel('Repita a nova senha', { exact: true })
+  await nova.fill(NOVA_SENHA)
+  await repetida.fill(NOVA_SENHA)
+  await repetida.press('Tab')
+  await caixa.getByText('As senhas não são iguais').waitFor({ state: 'detached' })
+  await capturar(p, 'trocar-senha')
+
+  // Senha atual errada: o erro fica ao lado do campo e a sessão continua.
+  await caixa.getByLabel('Senha atual', { exact: true }).fill('não é esta')
+  await repetida.press('Enter')
+  await visivel(caixa.getByText('A senha atual não confere'))
+  assert.equal(await nova.inputValue(), NOVA_SENHA)
+  await caixa.getByLabel('Senha atual', { exact: true }).fill(SENHA)
+  await repetida.press('Enter')
+  await visivel(caixa.getByText('Senha trocada'))
+  await acessivel(p, 'senha trocada')
+  const guardado = await p.evaluate(() => JSON.stringify([location.href, { ...localStorage }, { ...sessionStorage }]))
+  assert.ok(!guardado.includes(NOVA_SENHA) && !guardado.includes(SENHA), 'senha em URL ou armazenamento')
+  await tecla('Escape')
+  await caixa.waitFor({ state: 'detached' })
+
+  await outra.reload()
+  await campo(outra, 'Usuário').waitFor()
+  await entrar(outra)
+  await visivel(outra.getByText('Usuário ou senha não conferem.'))
+  await entrar(outra, NOVA_SENHA)
+  await visivel(outra.getByRole('heading', { level: 1, name: 'geral' }))
+  await outra.context().close()
+  passo('trocar a senha pelo teclado: erros no campo, outra sessão cai, só a nova entra')
 }
 
 const modo = process.argv[2]

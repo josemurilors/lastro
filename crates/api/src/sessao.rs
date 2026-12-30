@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     erro::{Corpo, Erro, codigo},
-    estado::Estado,
+    estado::{ContaLocal, Estado},
     ldap::{ErroAd, Pessoa},
 };
 
@@ -215,6 +215,23 @@ async fn conferir_hash(senha: String, hash: String) -> Result<bool, Erro> {
     .map_err(|e| Erro::Interno(e.to_string()))
 }
 
+/// O que amarra a senha trocada ao arquivo: muda se o arquivo for refeito.
+fn impressao(conta: &ContaLocal) -> String {
+    format!("{}\n{}", conta.login, conta.hash)
+}
+
+/// Hash que vale agora: o trocado pelo painel, se foi sobre o arquivo atual, senão o do arquivo.
+/// Erro do banco sobe: cair para o arquivo ressuscitaria a senha antiga.
+async fn hash_vigente(estado: &Estado, conta: &ContaLocal) -> Result<String, Erro> {
+    let trocado: Option<String> = sqlx::query_scalar(
+        "SELECT hash FROM senha_local WHERE arquivo = sha256(convert_to($1, 'UTF8'))",
+    )
+    .bind(impressao(conta))
+    .fetch_optional(&estado.cfg.pool)
+    .await?;
+    Ok(trocado.unwrap_or_else(|| conta.hash.clone()))
+}
+
 #[derive(Deserialize)]
 pub struct Credenciais {
     login: String,
@@ -371,7 +388,7 @@ pub async fn entrar_local(
     }
     let chaves = tentar(&estado, &cabecalhos, &c.login)?;
     // Confere o hash mesmo com login errado, para o tempo de resposta não mudar.
-    let senha_certa = conferir_hash(c.senha, conta.hash.clone()).await?;
+    let senha_certa = conferir_hash(c.senha, hash_vigente(&estado, conta).await?).await?;
     if !senha_certa || !c.login.eq_ignore_ascii_case(&conta.login) {
         return Err(falhou(&estado, &c.login).await?);
     }
@@ -425,7 +442,9 @@ pub async fn confirmar(
     }
     let chaves = tentar(&estado, &cabecalhos, &c.login)?;
     let confere = match (&s.guid, &estado.cfg.local, &estado.cfg.diretorio) {
-        (None, Some(conta), _) => conferir_hash(c.senha, conta.hash.clone()).await?,
+        (None, Some(conta), _) => {
+            conferir_hash(c.senha, hash_vigente(&estado, conta).await?).await?
+        }
         (Some(guid), _, Some(diretorio)) => match diretorio.autenticar(&c.login, &c.senha).await {
             Ok(p) => &p.guid == guid,
             Err(ErroAd::Credenciais) => false,
@@ -444,6 +463,77 @@ pub async fn confirmar(
     if let Some(s) = estado.sessoes.lock().unwrap().get_mut(&eu.token) {
         s.confirmado_ate = Some(Instant::now() + CONFIRMACAO);
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Troca {
+    atual: String,
+    nova: String,
+}
+
+/// Troca a senha da conta local e encerra as outras sessões dela. A atual não tem tamanho mínimo:
+/// a que está no arquivo pode ser provisória.
+pub async fn trocar_senha(
+    State(estado): State<Arc<Estado>>,
+    cabecalhos: HeaderMap,
+    eu: Autenticado,
+    Corpo(t): Corpo<Troca>,
+) -> Result<StatusCode, Erro> {
+    if eu.sessao.guid.is_some() {
+        return Err(Erro::Invalido("a senha desta conta se troca no AD"));
+    }
+    let conta = estado.cfg.local.as_ref().ok_or(Erro::NaoAutenticado)?;
+    if t.nova.chars().count() < 12 || t.nova.len() > 1024 {
+        return Err(Erro::Campo("nova", "use pelo menos 12 caracteres"));
+    }
+    if t.nova == t.atual {
+        return Err(Erro::Campo("nova", "a nova precisa ser diferente da atual"));
+    }
+    // 422 e não 401: para o navegador, 401 é sessão vencida.
+    let errada = Erro::Campo("atual", "a senha atual não confere");
+    if t.atual.is_empty() || t.atual.len() > 1024 {
+        return Err(errada);
+    }
+    let chaves = tentar(&estado, &cabecalhos, &eu.sessao.login)?;
+    let anterior = hash_vigente(&estado, conta).await?;
+    if !conferir_hash(t.atual, anterior.clone()).await? {
+        falhou(&estado, &eu.sessao.login).await?;
+        return Err(errada);
+    }
+    acertou(&estado, chaves);
+
+    let novo = tokio::task::spawn_blocking(move || hash_senha(&t.nova))
+        .await
+        .map_err(|e| Erro::Interno(e.to_string()))?
+        .map_err(Erro::Interno)?;
+    let mut tx = estado.cfg.pool.begin().await?;
+    // Só grava por cima da senha que acabou de ser conferida: duas trocas juntas não passam as duas.
+    let gravadas = sqlx::query(
+        "INSERT INTO senha_local AS s (arquivo, hash) VALUES (sha256(convert_to($1, 'UTF8')), $2)
+         ON CONFLICT (unica) DO UPDATE
+         SET arquivo = excluded.arquivo, hash = excluded.hash, trocada_em = now()
+         WHERE s.arquivo <> excluded.arquivo OR s.hash = $3",
+    )
+    .bind(impressao(conta))
+    .bind(novo)
+    .bind(anterior)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if gravadas == 0 {
+        return Err(errada);
+    }
+    sqlx::query("SELECT auditar($1, 'senha.trocada', 'usuario:' || $1)")
+        .bind(eu.sessao.usuario)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    estado
+        .sessoes
+        .lock()
+        .unwrap()
+        .retain(|token, s| s.usuario != eu.sessao.usuario || *token == eu.token);
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -65,6 +65,7 @@ rotas! {
     "/sessao" => post sessao::entrar, get sessao::quem_sou, delete sessao::sair;
     "/sessao/local" => post sessao::entrar_local;
     "/sessao/confirmar" => post sessao::confirmar;
+    "/sessao/senha" => post sessao::trocar_senha;
     "/feed" => get consultas::feed;
     "/auditoria" => get consultas::auditoria;
     "/usuarios" => get consultas::usuarios;

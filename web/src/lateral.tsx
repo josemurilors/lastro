@@ -6,6 +6,7 @@ import { Cadeado } from './canal'
 import { Dialogo, Link, Situacao, useDados } from './comum'
 import { App } from './contexto'
 import { ir } from './rota'
+import { TrocarSenha } from './senha'
 
 export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
   canalAtual?: number
@@ -17,6 +18,7 @@ export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
   const { eu, categorias, versao } = useContext(App)
   const [q, setQ] = useState('')
   const [termo, setTermo] = useState('')
+  const [trocando, setTrocando] = useState(false)
   useEffect(() => {
     const t = setTimeout(() => setTermo(q.trim()), 250)
     return () => clearTimeout(t)
@@ -82,7 +84,9 @@ export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
         {item('/segredos', 'Segredos')}
         {item('/pessoas', 'Pessoas')}
         <div className="etiqueta">{eu.login}{eu.tipo === 'local' && ' · conta local'}</div>
+        {eu.tipo === 'local' && <button type="button" onClick={() => setTrocando(true)}>Trocar senha</button>}
         <button type="button" onClick={sair}>Sair</button>
+        {trocando && <TrocarSenha fechar={() => setTrocando(false)} />}
       </div>
     </nav>
   )

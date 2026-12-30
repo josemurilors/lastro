@@ -22,6 +22,8 @@ pub enum Erro {
     /// 422: o campo parece conter uma senha cadastrada.
     PareceSenha(&'static str),
     ConfirmarSenha,
+    /// 422 num campo de formulário: nome do campo e mensagem.
+    Campo(&'static str, &'static str),
     /// 422: canal aberto, a pessoa precisa dizer quem vê a senha.
     EscolherGrupo,
     MuitasTentativas,
@@ -41,6 +43,10 @@ impl IntoResponse for Erro {
             }
             Erro::PedidoInvalido => (StatusCode::BAD_REQUEST, "pedido inválido"),
             Erro::Invalido(m) => (StatusCode::UNPROCESSABLE_ENTITY, *m),
+            Erro::Campo(campo, m) => {
+                let corpo = json!({ "erro": m, "campo": campo });
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(corpo)).into_response();
+            }
             Erro::PareceSenha(campo) => {
                 let corpo = json!({ "erro": "parece conter senha", "campo": campo });
                 return (StatusCode::UNPROCESSABLE_ENTITY, Json(corpo)).into_response();

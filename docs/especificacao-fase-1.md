@@ -108,6 +108,7 @@ Tudo em `/api`, JSON, cookie `__Host-` HttpOnly/Secure/SameSite=Strict. Escrita 
 | POST `/sessao/local` | conta local (Argon2id), alerta na auditoria | 401, 429 |
 | GET `/sessao` | quem sou, grupos, csrf | 401 |
 | POST `/sessao/confirmar` | repete a senha para revelar segredos por 10 min | 401, 429 |
+| POST `/sessao/senha` | `{atual, nova}`: troca a senha da conta local; nova com 12 ou mais caracteres e diferente da atual; encerra as outras sessões da conta | 401, 403 sem CSRF, 422 (`campo` `atual` ou `nova`; conta do AD), 429 |
 | DELETE `/sessao` | sair | |
 | GET `/feed?antes=&limite=` | revisões e trocas de senha, da mais nova para a mais antiga | |
 | GET `/documentos?q=&tipo=` | listar e buscar | |
@@ -127,7 +128,7 @@ Tudo em `/api`, JSON, cookie `__Host-` HttpOnly/Secure/SameSite=Strict. Escrita 
 | GET `/usuarios` | pessoas, estado e, para administradores, segredos revelados por quem foi desativado | 403 |
 
 Regras para a implementação:
-- Conta local (única; no servidor é a de emergência): hash Argon2id em arquivo de segredo, não no banco, gerado por subcomando que lê a senha sem eco. Sessões em memória: reiniciar a API desconecta todos, aceito.
+- Conta local (única; no servidor é a de emergência): hash Argon2id em arquivo de segredo, gerado por subcomando que lê a senha sem eco. A senha trocada pelo painel fica no banco (`senha_local`, migração 0003, só o hash), presa ao SHA-256 do arquivo: arquivo refeito volta a valer e a senha do banco deixa de servir. Se a consulta ao banco falhar, a entrada é recusada. Entrada e confirmação usam a senha vigente; a troca conta no mesmo limite de tentativas e é auditada como `senha.trocada`, sem valores. Sessões em memória: reiniciar a API desconecta todos, aceito.
 - `estado_revisao` só tem significado em `hermes`; em `humano` a API não o devolve. Funções para `liberado_ia` e `estado_revisao` ficam para a Fase 2.
 - A CSP bloqueia `<style>` injetado; o CodeMirror precisa de nonce ou solução equivalente, sem abrir `unsafe-inline` em script.
 - LDAP: LDAPS com verificação de certificado obrigatória e CA configurável por arquivo; nunca desligar a verificação. Senha vazia recusada antes do bind. Filtro com escape. Grupos aninhados pela regra 1.2.840.113556.1.4.1941.
