@@ -56,6 +56,7 @@ Instalação que já tem `LDAP_URL` e não tem `AUTH_MODE` continua como `both`,
 - **De uma pessoa** (script, Obsidian): escopos `humanos:ler`, `humanos:escrever`, `ia:ler`, `ia:escrever`. Vale o **menor** entre o escopo e o que a pessoa pode naquele momento. Pessoa desativada, token parado.
 - **De uma IA**: identidade própria, criada por quem tem o poder `agentes`, com as regras de `espacos.md`. Nunca escreve no espaço espaço Humanoss, mesmo que peçam.
 - Ao criar, a primeira pergunta é "Quem vai usar?": *um programa meu* ou *uma IA*.
+- `terminal:connect`, só em token de pessoa e nunca marcado de início, abre terminal ([terminal](terminal.md)).
 - Nenhum token mostra ou troca senha, muda permissão, cria token, lê a auditoria ou exporta o que o dono não vê. Limite de pedidos por token; cada uso de escrita vai para a auditoria com o nome do token.
 
 ## O que as IAs podem

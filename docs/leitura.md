@@ -47,18 +47,13 @@ Na primeira dobra, sem rolar, em 1440 × 900 e em 390 × 844:
 - **Referências:** "Aponta para" e "Citada em", só com páginas que a pessoa pode ver, sem contar as outras.
 
 ### Painel auxiliar
-Primeiro uso real: comparar versões sem sair da página, lado a lado ou em linha, com `+`/`−` além da cor. Também abre em tela cheia, com endereço próprio.
+Comparar versões sem sair da página, lado a lado ou em linha, com `+`/`−` além da cor. Também abre em tela cheia, com endereço próprio.
 
-O painel aceita abas. Hoje só existe **Comparar**; a aba **IA** aparece quando houver uma conexão configurada, nunca antes.
+O painel tem abas:
+- **Comparar**, para todos.
+- **Terminal**, só para quem pode usar algum destino: agentes de IA neste computador ou num servidor, ao lado da página ([terminal](terminal.md)). Sem permissão, a aba não existe.
 
-#### Aba IA (futura)
-O Lastro não executa comando nem hospeda terminal. Ele se conecta a um **orquestrador de IAs** externo, que pode estar em outro servidor da rede, e mostra a conversa ali, ao lado da página.
-- O orquestrador roda as IAs e os terminais, com endereço, login e permissões próprios. O Lastro guarda só o endereço e a identidade da conexão. Se ele cair, o Lastro continua inteiro.
-- A IA lê e escreve no Lastro com token próprio e os limites de `identidade.md`. Senha guardada nunca vai na conversa.
-- A pessoa escolhe enviar a página aberta; nada vai sozinho. O que a IA produzir entra no espaço IA, não revisado.
-- Comando em servidor pede aprovação de uma pessoa a cada vez, e o pedido e a resposta ficam nos Registros.
-- Só usa a aba quem tiver permissão para isso. O conteúdo do orquestrador fica em origem separada, sem acesso à sessão do Lastro.
-- O protocolo se define quando o orquestrador tiver versão web.
+Uma integração futura com um orquestrador de IAs entra como mais um tipo de destino no menu do Terminal, sem aba nem componente novos.
 
 ### Canal
 Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, versão. Ordena por coluna, filtra por texto, tipo e estado; padrão, alterados por último primeiro. `J`/`K` anda, `Enter` abre.
