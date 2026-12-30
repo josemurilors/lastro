@@ -17,7 +17,7 @@
 | | |
 | --- | --- |
 | **Versão** | 0.1.0 |
-| **Estado** | API, telas e cópia de segurança cifrada prontas; memória para IAs ainda não |
+| **Estado** | API, telas, permissões, registros e cópia cifrada prontos; interface nova, terminal e memória para IAs ainda não |
 | **Contexto** | Documentação com histórico e cofre de senhas, em instalação própria |
 | **Alvo** | Computador pessoal ou servidor em rede local ou VPN |
 
@@ -123,14 +123,14 @@ docs/         especificações, inclusive do que ainda não existe
 
 - Edição em cima de versão velha é recusada com 409 e devolve a versão atual.
 - O autor vem sempre da sessão; usuário nunca é apagado, só desativado.
-- Dois espaços: **Humano** (o que as pessoas escrevem) e **IA** (o que as IAs escrevem). O espaço IA só existe para administradores, não tem "quem vê" e marca tudo como "não revisado" até alguém mover para o Humano ([detalhes](docs/espacos.md)). Ao atualizar uma instalação antiga, a migração leva os canais `hermes` para o espaço IA e **tira o "quem vê"** dos que eram restritos: passam a ser só dos administradores. As IAs ainda não escrevem nele.
+- Dois espaços: **Humano** (o que as pessoas escrevem) e **IA** (o que as IAs escrevem). O espaço IA só existe para quem tem o poder `espaco_ia` (administradores), não tem "quem vê" e marca tudo como "não revisado" até alguém mover para o Humano ([detalhes](docs/espacos.md)). Ao atualizar uma instalação antiga, a migração leva os canais `hermes` para o espaço IA e **tira o "quem vê"** dos que eram restritos: passam a ser só dos administradores. As IAs ainda não escrevem nele.
 - Conteúdo entra e sai em pastas de Markdown, sem levar senha nem permissão: `infra/pacote.sh` ([formato](docs/pacote.md)).
-- Grupo ou canal restrito a um grupo do AD não aparece para quem está fora dele (lista, busca, novidades e endereço direto respondem como se não existisse). Canal restrito dentro de grupo restrito exige os dois. A conta local vê tudo.
+- Mudança de permissão mostra antes quem ganha e quem perde acesso. Grupo do AD só vale depois que um administrador confirma qual é.
 - `||valor||` no texto vai para o cofre e vira `{{secret:id}}` antes de chegar ao banco; sem cofre, nada é salvo. Vale fora de bloco de código: `a || b || c` numa linha guarda `b`, e a caixa mostra isso antes de enviar.
 - A API não altera nem apaga revisões ou auditoria; `verificar_auditoria()` e `verificar_revisoes()` acusam adulteração.
 - Senha cadastrada é barrada em texto, título e resumo. Cada recusa é auditada e, após 5 em 15 minutos, a pessoa recebe 429 nas escritas.
 - Ao cadastrar ou trocar uma senha, a resposta lista em `encontrada_em` onde ela já está escrita.
-- Revelar exige pertencer ao grupo, confirmar a própria senha e gravar a auditoria antes.
+- Revelar exige estar entre quem pode revelar aquela senha, confirmar a própria senha e gravar a auditoria antes.
 
 ## Cópia de segurança
 

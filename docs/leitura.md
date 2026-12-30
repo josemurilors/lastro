@@ -13,7 +13,7 @@ Espaço (**Humanos** ou **IA**) › grupo › canal › página. Nada muda no ba
 | Área | Largura | Conteúdo |
 |---|---|---|
 | Navegação | 264 px, ajustável de 220 a 360 | busca no topo, árvore, itens de sistema no pé |
-| Leitura | texto de 68ch; tabela e código podem ir até 860 px | cabeçalho compacto e página |
+| Leitura | texto de 65 a 75 caracteres por linha (cerca de 33em); campos até 36em; tabela e código até 860 px | cabeçalho compacto e página |
 | Contexto | 264 px | índice, versão e auditoria, referências |
 | Painel auxiliar | embaixo, de 200 px a 60% da altura, fechado por padrão | comparação de versões |
 
@@ -84,7 +84,7 @@ O espaço Humanos é **somente leitura para a IA**. No cabeçalho da página, ma
 ## Aceite
 1. Busca no código e na tela não acha mais feed, caixa no pé nem agrupamento de conversa em canal.
 2. Em 1440 × 900 e 390 × 844, os quatro itens do cabeçalho aparecem sem rolar, inclusive com título de duas linhas.
-3. Em 1440, texto entre 65 e 75 caracteres por linha e pelo menos 30 linhas de corpo visíveis em 900 px de altura.
+3. Em 1440, texto entre 65 e 75 caracteres por linha e pelo menos 30 linhas de corpo visíveis em 900 px de altura numa página de texto, e 26 num runbook com campos e código.
 4. Alguém que nunca viu o sistema acha uma página pela árvore, pela busca e pelo índice do canal, e publica um registro, só com teclado.
 5. Ramo IA ausente do HTML e das respostas para quem não tem acesso. Referência a página oculta não aparece nem é contada.
 6. Contraste medido nos dois temas; axe sem falha séria; sem rolagem lateral em 390 px.
