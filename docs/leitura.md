@@ -7,7 +7,7 @@ O Lastro deixa de parecer um chat. Vira uma base técnica que se consulta e se a
 **Não existe mais:** feed de mensagens, ordem de conversa, agrupamento por dia dentro do canal, autor repetido em sequência, caixa de escrever no pé, bolha, avatar, "Enviar".
 
 ## Modelo na tela
-Espaço (**Humano** ou **IA**) › grupo › canal › página. Nada muda no banco: a informação passa a se chamar **página**, e o canal é uma seção da árvore. Os ramos têm título **Humano** e **IA** e etiqueta `/humano` e `/hermes`, que aparece junto do título na árvore, no caminho da página e nos endereços.
+Espaço (**Humanos** ou **IA**) › grupo › canal › página. Nada muda no banco: a informação passa a se chamar **página**, e o canal é uma seção da árvore. Na tela os espaços se chamam sempre **Humanos** e **IA**, sem etiqueta técnica nem nome de modelo. No banco o valor continua `humano` e `ia`.
 
 ## Layout em 1440 px
 | Área | Largura | Conteúdo |
@@ -22,7 +22,7 @@ Espaço (**Humano** ou **IA**) › grupo › canal › página. Nada muda no ban
 
 ### Navegação
 - **Buscar** com `Ctrl+K` ou `⌘K` em qualquer tela: páginas, canais e ações, com resultado enquanto digita, trecho e caminho. `Enter` abre, `Ctrl+Enter` abre em outra aba.
-- Dois ramos sempre separados, cada um com título, símbolo e cor própria e uma linha entre eles: **Humano** em cima, **IA** embaixo. Quem não tem acesso à IA não vê o ramo nem um aviso.
+- Dois ramos sempre separados, cada um com título, símbolo e cor própria e uma linha entre eles: **Humanos** em cima, **IA** embaixo. Quem não tem acesso à IA não vê o ramo nem um aviso.
 - Árvore com `role="tree"`: setas abrem, fecham e andam; `Home`, `End` e letra inicial funcionam. Lembra o que ficou aberto. Páginas de um canal carregam quando ele abre; acima de 50, "Ver todas" leva ao índice.
 - Cadeado no que é restrito. Linhas de 28 px (44 no toque).
 - No pé: Novidades, Segredos, Pessoas e acesso, Registros, conta.
@@ -49,7 +49,7 @@ Na primeira dobra, sem rolar, em 1440 × 900 e em 390 × 844:
 ### Painel auxiliar
 Primeiro uso real: comparar versões sem sair da página, lado a lado ou em linha, com `+`/`−` além da cor. Também abre em tela cheia, com endereço próprio.
 
-Terminal e controles da IA **não aparecem** até existirem: botão que não faz nada engana. O terminal exige origem separada e aprovação humana antes de cada comando (fase 3); quando vier, entra como aba deste painel.
+Não há terminal integrado, nem agora nem reservado: o Lastro documenta comandos, não executa. Comando se copia e se roda fora dele.
 
 ### Canal
 Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, versão. Ordena por coluna, filtra por texto, tipo e estado; padrão, alterados por último primeiro. `J`/`K` anda, `Enter` abre.
@@ -62,8 +62,8 @@ Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, vers
 ### Início
 Últimas alterações em tabela densa (quem, o quê, onde, `+6 −2`), páginas não revisadas da IA para quem pode revisar e páginas que a pessoa abriu há pouco. Sem boas-vindas nem número de enfeite.
 
-## Humano e IA
-O ramo Humano é **somente leitura para a IA**. No cabeçalho da página, marca discreta com símbolo e texto: `/humano` ou `/hermes · não revisado`. Ao passar ou focar: "A IA lê, mas não altera" ou "Escrito por IA; confira antes de usar". Na IA, uma linha de 2 px na cor do ramo no alto da coluna de leitura. A diferença não pode depender só da cor.
+## Humanos e IA
+O espaço Humanos é **somente leitura para a IA**. No cabeçalho da página, marca discreta com símbolo e texto: **Humanos** ou **IA · não revisado**. Ao passar ou focar: "A IA lê, mas não altera" ou "Escrito por IA; confira antes de usar". Na IA, uma linha de 2 px na cor do ramo no alto da coluna de leitura. A diferença não pode depender só da cor.
 
 ## Visual
 - Escuro e claro, seguindo o sistema, com escolha manual. OKLCH em duas camadas, primitivos e semânticos; componente não usa cor crua.

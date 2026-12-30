@@ -4,7 +4,7 @@
 
 Meta: quem instala em casa entra sem AD, sem certificado e sem ler documentação. Quem instala numa rede com AD não perde nada. O resto do sistema não sabe de onde a pessoa veio.
 
-Nomes: os ramos são `/humano` e `/hermes` nos endereços, arquivos, chaves da IA e etiquetas; os títulos são **Humano** e **IA**.
+Nomes: os espaços são **Humanos** e **IA** em todo lugar que a pessoa lê. Nenhum nome de produto ou de modelo de IA entra em tela, endereço, arquivo ou escopo: a IA usada pode mudar.
 
 ## Uma identidade só
 Toda forma de entrar produz o mesmo `UserContext`:
@@ -53,17 +53,17 @@ Instalação que já tem `LDAP_URL` e não tem `AUTH_MODE` continua como `both`,
 
 ## Tokens
 - Enviados só em `Authorization: Bearer`, nunca em endereço. Começam com `lastro_`, aparecem uma vez e só o hash é guardado. Validade padrão de 90 dias, máxima de 1 ano. Mostram último uso.
-- **De uma pessoa** (script, Obsidian): escopos `humano:ler`, `humano:escrever`, `hermes:ler`, `hermes:escrever`. Vale o **menor** entre o escopo e o que a pessoa pode naquele momento. Pessoa desativada, token parado.
-- **De uma IA**: identidade própria, criada por quem tem o poder `agentes`, com as regras de `espacos.md`. Nunca escreve no Humano, mesmo que peçam.
+- **De uma pessoa** (script, Obsidian): escopos `humanos:ler`, `humanos:escrever`, `ia:ler`, `ia:escrever`. Vale o **menor** entre o escopo e o que a pessoa pode naquele momento. Pessoa desativada, token parado.
+- **De uma IA**: identidade própria, criada por quem tem o poder `agentes`, com as regras de `espacos.md`. Nunca escreve no espaço espaço Humanoss, mesmo que peçam.
 - Ao criar, a primeira pergunta é "Quem vai usar?": *um programa meu* ou *uma IA*.
 - Nenhum token mostra ou troca senha, muda permissão, cria token, lê a auditoria ou exporta o que o dono não vê. Limite de pedidos por token; cada uso de escrita vai para a auditoria com o nome do token.
 
 ## O que as IAs podem
 Duas chaves simples em **Configurações › IA**, com efeito imediato, inclusive sobre token já emitido:
-- **Permitir que a IA leia `/humano`**: desligada. Ligar já basta: libera os canais abertos. Canal restrito nunca entra junto; só marcado um a um em "Escolher canais", que é opcional e fica recolhido. A tela diz quantas páginas ficaram visíveis. Senha nunca vai, só o rótulo.
-- **Permitir que a IA escreva em `/hermes`**: ligada. Desligar pausa a escrita de todas.
+- **Permitir que a IA leia o espaço espaço Humanoss**: desligada. Ligar já basta: libera os canais abertos. Canal restrito nunca entra junto; só marcado um a um em "Escolher canais", que é opcional e fica recolhido. A tela diz quantas páginas ficaram visíveis. Senha nunca vai, só o rótulo.
+- **Permitir que a IA escreva no espaço IA**: ligada. Desligar pausa a escrita de todas.
 
-Desligada, o Humano não existe para a IA: nem título, nem contagem, nem "Citada em".
+Desligada, o espaço Humanos não existe para a IA: nem título, nem contagem, nem "Citada em".
 
 ## Tela
 - **Configurações** com Conta, Pessoas, IA, Tokens, Sessões e Exportar. Sem AD ligado, nada na tela, na ajuda ou nas mensagens fala de AD, LDAP, domínio ou grupo de rede. Com o AD ligado, aparece **Configurações › AD**: servidor, base e conta de leitura (só para conferir; mudam no `.env`), botão Testar conexão e a ligação dos grupos. A senha da conta de leitura nunca aparece.
@@ -71,10 +71,10 @@ Desligada, o Humano não existe para a IA: nem título, nem contagem, nem "Citad
 - **Sessões:** aparelho, quando entrou, último uso; encerrar uma ou todas as outras.
 
 ## Levar tudo embora
-- `infra/pacote.sh exportar-tudo <pasta>` e o botão **Exportar tudo** (arquivo `.zip`) geram a árvore `humano/grupo/canal/pagina.md` e `hermes/…`. A tela usa a rota `GET /api/exportar`, que também aceita token de pessoa com leitura nos dois ramos.
-- Cabeçalho YAML: `titulo`, `tipo`, `descricao`, `ramo` (`humano` ou `hermes`), `estado`, `autor`, `criado_em`, `alterado_por`, `alterado_em`, `revisao`. Texto sempre entre aspas quando houver risco de o YAML ler errado. Abre no Obsidian; `[[links]]` continuam funcionando.
+- `infra/pacote.sh exportar-tudo <pasta>` e o botão **Exportar tudo** (arquivo `.zip`) geram a árvore `humanos/grupo/canal/pagina.md` e `ia/…`. A tela usa a rota `GET /api/exportar`, que também aceita token de pessoa com leitura nos dois espaços.
+- Cabeçalho YAML: `titulo`, `tipo`, `descricao`, `espaco` (`humanos` ou `ia`), `estado`, `autor`, `criado_em`, `alterado_por`, `alterado_em`, `revisao`. Texto sempre entre aspas quando houver risco de o YAML ler errado. Abre no Obsidian; `[[links]]` continuam funcionando.
 - Pela tela sai só o que a pessoa vê. Pela linha de comando, tudo, com a lista do que é restrito.
-- Senha nunca sai. Ao importar, autoria e data do arquivo são só informação: quem importou é o autor. O que veio de `hermes/` volta para a IA como não revisado.
+- Senha nunca sai. Ao importar, autoria e data do arquivo são só informação: quem importou é o autor. O que veio de `ia/` volta para a IA como não revisado.
 - **Cópia em Markdown agendada:** `exportar-tudo <pasta> --guardar 7`, com `agendar` como em `copia.sh`. Escreve numa pasta nova, confere e só então troca o nome; falha não apaga a anterior. O destino é uma pasta, inclusive montada de outro computador, ou qualquer armazenamento que o `rclone` conheça (S3 e compatíveis, entre outros), como em `copia.sh`. Avisa que é texto aberto e **não substitui** a cópia cifrada, que leva histórico, senhas e permissões.
 
 ## Acessibilidade
@@ -92,7 +92,7 @@ Cada uma termina com a lista exata de arquivos criados e alterados, as variávei
 3. Primeiro acesso fora de loopback sem código é recusado; dois ao mesmo tempo criam uma conta; depois de criada, 404.
 4. Mesma pessoa e mesmas permissões, entrando por local, AD e token com todos os escopos: as mesmas respostas em todas as rotas de leitura.
 5. Token acima do que a pessoa pode não ganha nada; perder a permissão vale no pedido seguinte; revogado e vencido dão 401.
-6. IA com a chave desligada: nada do Humano em nenhuma rota, busca, referência, erro ou tempo de resposta que denuncie; tentativa de escrever no Humano recusada com qualquer chave.
+6. IA com a chave desligada: nada do espaço espaço Humanoss em nenhuma rota, busca, referência, erro ou tempo de resposta que denuncie; tentativa de escrever no espaço espaço Humanoss recusada com qualquer chave.
 7. Com AD, uma pessoa de cada grupo ligado recebe o mesmo que uma conta local do mesmo modelo. Sem AD, uma varredura da tela e das respostas não acha os termos escondidos.
 8. Exportar tudo, importar em instalação vazia e exportar de novo dá os mesmos textos; YAML lido por um leitor de verdade; nenhuma senha cadastrada nos arquivos.
 9. Instalação atual atualiza sem mudar quem entra nem o que cada um vê.

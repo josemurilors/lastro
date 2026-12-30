@@ -55,7 +55,6 @@ Dispositivo `file` declarado no `config.hcl`, em volume próprio (`bao_auditoria
 ### Caddy
 - `tls internal`, host `${LASTRO_HOST:-lastro.localhost}`; recusa IP fora de `${REDES_PERMITIDAS}` (padrão: faixas privadas e loopback).
 - Cabeçalhos: CSP sem `unsafe-inline` em script, `frame-ancestors 'none'`, nosniff, `Referrer-Policy: no-referrer`, HSTS.
-- Bloco comentado para o subdomínio do terminal (Fase 3).
 
 ### Dockerfile
 Estágios: web (Node LTS, `npm ci`) → rust (com cache de dependências, `--locked`) → final mínimo com CA certificates, binário, front e migrations embutidas. `Cargo.lock` e `package-lock.json` versionados.

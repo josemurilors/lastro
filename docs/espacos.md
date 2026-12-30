@@ -7,6 +7,8 @@ O sistema tem dois espaços, sempre visíveis no topo da lateral para quem tem a
 | **Humano** | o que as pessoas escrevem | quem entra, conforme o "quem vê" de cada grupo e canal |
 | **IA** | o que as IAs escrevem e rascunhos para elas | todos os administradores, sem exceção; mais ninguém |
 
+Na tela, o espaço das pessoas se chama **Humanos** (decisão posterior a este texto, que ainda diz Humano).
+
 Substitui o nome `hermes` em tela, API, banco e documentos. Migrações antigas não são editadas.
 
 ## Modelo
