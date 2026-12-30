@@ -52,12 +52,15 @@ pub async fn sincronizar(estado: &Estado) -> Result<(), String> {
         let Some(p) = pessoa.as_ref().filter(|p| p.ativo) else {
             continue;
         };
-        let atualizar = sqlx::query("UPDATE usuarios SET login = $2, nome = $3 WHERE id = $1")
-            .bind(id)
-            .bind(&p.login)
-            .bind(&p.nome)
-            .execute(pool)
-            .await;
+        let atualizar = sqlx::query(
+            "UPDATE usuarios SET login = $2, nome = $3, administrador = $4 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&p.login)
+        .bind(&p.nome)
+        .bind(crate::sessao::contem(&p.grupos, &estado.cfg.grupo_admin))
+        .execute(pool)
+        .await;
         let reativar = sqlx::query(definir).bind(id).bind(true).execute(pool).await;
         // Uma conta com problema não impede as outras.
         if let Err(e) = atualizar.and(reativar) {

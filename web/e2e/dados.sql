@@ -15,7 +15,6 @@ FROM categorias c JOIN (
     ('Sistemas', ARRAY['servidores','backup','banco-de-dados','monitoramento','certificados','licenças','virtualização','armazenamento','atualizações','integrações'])
   ) AS t(g, nomes), unnest(t.nomes) WITH ORDINALITY AS u(nome, ordem)
 ) v ON v.g = c.nome;
-INSERT INTO canais (categoria_id, nome, espaco) SELECT id, 'resumos', 'hermes' FROM categorias WHERE nome = 'Geral';
 
 CREATE FUNCTION pg_temp.registrar(canal text, quem text, quando interval, titulo text, conteudo text) RETURNS void LANGUAGE sql AS $$
   INSERT INTO documentos (canal_id, tipo, criado_por, criado_em)
@@ -29,6 +28,6 @@ SELECT pg_temp.registrar('switches', 'mferreira', '3 days', 'Reinício do switch
 SELECT pg_temp.registrar('switches', 'rcosta', '1 day', 'Mapa de VLANs', E'VLAN 10: administração\nVLAN 20: laboratórios\nVLAN 30: visitantes');
 SELECT pg_temp.registrar('switches', 'mferreira', '2 hours', 'Porta 12 com perda de pacotes',
   E'Cabo trocado; acompanhar até amanhã.\n\nPatrimônio: 004512\nRack: B2\nPorta: 12');
-SELECT pg_temp.registrar('resumos', 'mferreira', '5 days', 'Resumo das quedas de energia', 'Três quedas no trimestre; o nobreak da sala segurou duas.');
+SELECT pg_temp.registrar('mudanças', 'mferreira', '5 days', 'Resumo das quedas de energia', 'Três quedas no trimestre; o nobreak da sala segurou duas.');
 
 SELECT definir_usuario_ativo(id, false, 'dado de teste') FROM usuarios WHERE login = 'rcosta';

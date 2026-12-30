@@ -21,7 +21,10 @@ export function Entrar({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }
         setEnviando(false)
       }}
     >
-      <h1>{local && ad ? 'Entrar com conta local' : 'Entrar no Lastro'}</h1>
+      <h1 className="marca">
+        <img src="/icone.svg" alt="" width="24" height="24" />
+        {local && ad ? 'Entrar com conta local' : 'Entrar no Lastro'}
+      </h1>
       <label htmlFor="login">Usuário</label>
       <input id="login" name="login" autoComplete="username" autoCapitalize="none" required autoFocus />
       <label htmlFor="senha">Senha</label>

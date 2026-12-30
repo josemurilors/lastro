@@ -23,7 +23,7 @@
   --borda-campo: var(--cinza-61);
   --divisoria: var(--cinza-30);
   --destaque: var(--azul-70);
-  --hermes: var(--ciano-78);
+  --ia: var(--ciano-78);
   --mais: var(--verde-78);
   --mais-fundo: var(--verde-27);
   --menos: var(--rubro-78);
@@ -110,7 +110,11 @@ label { display: block; margin: 12px 0 4px; font-weight: 500; color: var(--secun
 .lateral, .centro, .painel, .folha { min-height: 0; }
 .lateral { background: var(--superficie); border-right: 1px solid var(--divisoria); padding: 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
 .lateral > * { flex-shrink: 0; }
-.lateral h2.hermes { font: 500 12px var(--mono); color: var(--hermes); margin: 16px 0 4px; }
+.espacos { display: flex; gap: 4px; margin-bottom: 4px; }
+.espacos button { flex: 1; }
+/* O espaço atual: fundo, barra embaixo e peso, não só cor. */
+.espacos button[aria-pressed='true'] { background: var(--elevada); box-shadow: inset 0 -3px 0 var(--destaque); font-weight: 600; }
+.espacos button[aria-pressed='true']:last-child { box-shadow: inset 0 -3px 0 var(--ia); }
 .lateral ul { list-style: none; margin: 0; padding: 0; }
 .item { display: flex; gap: 8px; align-items: center; min-height: var(--alvo); padding: 0 8px; border-radius: 4px; color: var(--texto); text-decoration: none; }
 .item:hover { background: var(--elevada); }
@@ -226,6 +230,9 @@ dialog::backdrop { background: oklch(0.1 0.01 260 / 0.8); }
 #raiz > .lentos { position: fixed; top: 8px; right: 8px; width: min(420px, calc(100% - 16px)); z-index: 4; }
 /* Com diálogo aberto, o aviso que vale é o de dentro dele. */
 #raiz:has(dialog[open]) > .lentos { display: none; }
+.marca { display: flex; gap: 8px; align-items: center; }
+.marca img { flex: none; }
+.trava { border: 0; margin: 0; padding: 0; min-width: 0; }
 .entrar { max-width: 320px; margin: 0 auto; padding: 64px 16px; }
 
 @media (max-width: 1279px) {
@@ -249,6 +256,11 @@ dialog::backdrop { background: oklch(0.1 0.01 260 / 0.8); }
   .canal-topo, .rolagem-canal, .pe { padding-inline: 16px; }
   .canal-topo input { flex: 1; width: auto; min-width: 140px; margin: 0; }
   .grupo-acoes { top: 8px; }
+  /* Cada linha vira um bloco: em 390 px as quatro colunas partiriam as palavras. */
+  .empilha, .empilha tbody, .empilha tr, .empilha td { display: block; }
+  .empilha thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .empilha tr { padding: 8px 0; border-bottom: 1px solid var(--divisoria); }
+  .empilha td { border: 0; padding: 2px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

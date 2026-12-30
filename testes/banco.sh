@@ -38,6 +38,9 @@ rev() { # doc base [autor] [conteudo]
         VALUES ($1, $2 + 1, $2, ${3:-1}, 'Impressão da rede', '${4:-conteúdo}')"
 }
 
+# Cópia sem migração nenhuma, para testar a 0004 sobre dados antigos.
+q postgres "CREATE DATABASE antiga TEMPLATE lastro OWNER lastro_dono" > /dev/null
+
 for m in migrations/*.sql; do entrar -U lastro_dono --single-transaction -f "/$m" > /dev/null; done
 ok "migration aplica como lastro_dono"
 
@@ -195,5 +198,40 @@ adulterada "acusa revisão apagada" "$doc" 1 "DELETE FROM revisoes $antiga"
 
 q postgres "SET session_replication_role = replica; UPDATE auditoria SET objeto = 'adulterado' WHERE seq = 3"
 igual "adulteração por superusuário é detectada" "$(app 'SELECT verificar_auditoria()')" 3
+
+# 0004 sobre dados antigos: canais hermes vão para o espaço IA sem perder documento nem histórico.
+antiga() { docker exec -i "$nome" psql -XtAq -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -U "$1" -d antiga "${@:2}"; }
+for m in migrations/000[123]*.sql; do antiga lastro_dono --single-transaction -f "/$m" > /dev/null; done
+antiga lastro_dono > /dev/null <<'SQL'
+INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES (gen_random_uuid(), 'ana', 'Ana', 'pessoa');
+INSERT INTO categorias (nome, grupo_leitura) VALUES ('Redes', 'rede');
+INSERT INTO canais (categoria_id, nome, espaco, grupo_leitura) VALUES (2, 'resumos', 'hermes', 'outro'), (2, 'switches', 'humano', NULL), (1, 'resumos', 'hermes', NULL);
+INSERT INTO documentos (canal_id, tipo, criado_por) VALUES (2, 'doc', 1), (3, 'doc', 1), (4, 'doc', 1);
+INSERT INTO revisoes (documento_id, numero, base_numero, autor_id, titulo, conteudo) VALUES (1, 1, 0, 1, 'a', 'a'), (2, 1, 0, 1, 'b', 'b'), (3, 1, 0, 1, 'c', 'c');
+INSERT INTO revisoes (documento_id, numero, base_numero, autor_id, titulo, conteudo) VALUES (1, 2, 1, 1, 'a', 'a2');
+SQL
+retrato="SELECT concat_ws('|', (SELECT count(*) FROM documentos), (SELECT count(*) FROM revisoes), (SELECT count(*) FROM canais),
+  (SELECT count(*) FROM auditoria), (SELECT md5(string_agg(encode(hash, 'hex'), ',' ORDER BY documento_id, numero)) FROM revisoes),
+  (SELECT string_agg(canal_id::text, ',' ORDER BY id) FROM documentos))"
+antes=$(antiga postgres -c "$retrato")
+antiga lastro_dono --single-transaction -f /migrations/0004_espacos.sql > /dev/null
+igual "0004: contagens, hashes e canais dos documentos iguais" "$(antiga postgres -c "$retrato")" "$antes"
+igual "0004: canais hermes vão para grupos de mesmo nome na IA, sem quem vê" \
+  "$(antiga postgres -c "SELECT string_agg(concat_ws('/', g.espaco, g.nome, c.nome, coalesce(g.grupo_leitura, c.grupo_leitura, '-')), ' ' ORDER BY c.id) FROM canais c JOIN categorias g ON g.id = c.categoria_id")" \
+  'humano/Geral/geral/- ia/Redes/resumos/- humano/Redes/switches/rede ia/Geral/resumos/-'
+igual "0004: cadeia e revisões íntegras" "$(antiga postgres -c 'SELECT verificar_auditoria() IS NULL, (SELECT count(*) FROM verificar_revisoes())')" 't|0'
+nega() { # nome sqlstate sql
+  local saida
+  if saida=$(antiga lastro_app -c "$3" 2>&1); then morre "$1: deveria falhar"; fi
+  grep -q "$2" <<< "$saida" || morre "$1: esperado $2, veio $saida"
+  ok "$1"
+}
+ia="(SELECT id FROM categorias WHERE espaco = 'ia' AND nome = 'Redes')"
+nega "0004: grupo da IA sem quem vê" 23514 "UPDATE categorias SET grupo_leitura = 'x' WHERE espaco = 'ia'"
+nega "0004: canal da IA sem quem vê" 23514 "INSERT INTO canais (categoria_id, nome, grupo_leitura) VALUES ($ia, 'z', 'x')"
+nega "0004: canal não atravessa de espaço" 23514 "UPDATE canais SET categoria_id = $ia WHERE nome = 'switches'"
+nega "0004: a API não muda o espaço de um grupo" 42501 "UPDATE categorias SET espaco = 'humano'"
+if antiga lastro_dono -c "UPDATE categorias SET espaco = 'ia' WHERE nome = 'Geral'" > /dev/null 2>&1; then morre "0004: nem o dono muda o espaço"; fi
+ok "0004: nem o dono muda o espaço"
 
 echo "$passou verificações passaram."

@@ -59,6 +59,7 @@ export function Ler({ id, editar, canal }: { id: string; editar: boolean; canal:
             <span className="discreto">
               {nome(d.autor)} em {dia(d.criada_em)}
               {d.arquivado_em && ' · arquivado'}
+              {d.estado_revisao === 'nao_revisado' && ' · não revisado'}
             </span>
           </p>
           {erro && <Situacao dados={d} erro={erro} repetir={recarregar} />}

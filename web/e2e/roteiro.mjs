@@ -132,6 +132,12 @@ function confirmacao(p, aceitar = true) {
 async function semCofre(p) {
   await p.goto('/')
   await visivel(p.getByRole('heading', { name: 'Entrar no Lastro' }))
+  const icone = p.locator('main img')
+  assert.equal(await icone.getAttribute('alt'), '')
+  await icone.evaluate((e) => e.decode()) // falha se a imagem não carregou
+  const favicon = await p.locator('link[rel="icon"]').getAttribute('href')
+  assert.equal(favicon, await icone.getAttribute('src'))
+  assert.match((await p.request.get(favicon)).headers()['content-type'], /image\/svg/)
   await capturar(p, 'entrar')
   await entrar(p, 'errada')
   await visivel(p.getByText('Usuário ou senha não conferem.'))
@@ -640,8 +646,32 @@ async function espera(p) {
   preso = await segurar(p, 'POST', /\/api\/documentos$/)
   await botao(form, 'Enviar').click()
   await ocupado(botao(form, 'Enviando…'))
+  assert.ok(await campo(form, 'Título').isDisabled(), 'campo aceita texto durante o envio')
+  assert.ok(await campo(form, 'Texto do bloco 1').isDisabled())
+  assert.ok(await botao(form, 'Cancelar').isDisabled())
+  // Trocar de canal no meio não destrava nem perde o rascunho.
+  await irAoCanal(p, 'avisos')
+  await irAoCanal(p, 'geral')
+  assert.ok(await campo(form, 'Título').isDisabled(), 'editor reaberto destravado durante o envio')
   await preso.soltar()
   await visivel(info(p, 'Pelo editor, devagar'))
+  await form.waitFor({ state: 'detached' })
+
+  quedaProvocada = true
+  await p.route(/\/api\/documentos$/, (rota) => (rota.request().method() === 'POST' ? rota.abort() : rota.fallback()))
+  await botao(p, 'Nova informação em blocos').click()
+  await campo(form, 'Título').fill('Que falha')
+  const bloco = campo(form, 'Texto do bloco 1')
+  await bloco.fill('não pode sumir')
+  await bloco.press('Control+Enter')
+  await visivel(p.getByRole('alert').filter({ hasText: 'pode já ter sido salvo' }))
+  await p.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Texto do bloco 1')
+  assert.equal(await bloco.inputValue(), 'não pode sumir')
+  assert.equal(await campo(form, 'Título').inputValue(), 'Que falha')
+  await p.unroute(/\/api\/documentos$/)
+  quedaProvocada = false
+  p.once('dialog', (d) => d.accept())
+  await botao(form, 'Cancelar').click()
 
   const enviar = botao(p, 'Enviar')
   const filtro = () => enviar.evaluate((e) => [getComputedStyle(e).filter, getComputedStyle(e).transitionDuration])
@@ -698,6 +728,18 @@ async function espera(p) {
   assert.equal(pedidos, 0, 'formulário inválido foi enviado')
   p.off('request', contar)
   await capturar(p, 'campos-segredo')
+  await p.setViewportSize({ width: 390, height: 844 })
+  const linha = p.getByRole('row').nth(1)
+  const celulas = linha.getByRole('cell')
+  assert.equal(await celulas.count(), 4)
+  const caixas = await celulas.evaluateAll((l) => l.map((e) => e.getBoundingClientRect().toJSON()))
+  caixas.forEach((c, i) => assert.ok(i === 0 || c.top >= caixas[i - 1].bottom - 1, 'colunas lado a lado em 390'))
+  assert.ok(caixas.every((c) => c.width > 300), 'célula estreita: palavra quebra no meio')
+  const topos = await linha.getByRole('button').evaluateAll((l) => l.map((e) => e.getBoundingClientRect().top))
+  assert.equal(new Set(topos).size, 1, 'botões não estão lado a lado')
+  assert.ok(await p.locator('.rolagem').evaluate((e) => e.scrollWidth <= e.clientWidth), 'rolagem lateral em Segredos')
+  assert.equal(await p.getByRole('columnheader').count(), 4, 'leitor de tela perdeu os cabeçalhos')
+  await p.setViewportSize({ width: 1440, height: 900 })
   await campo(p, 'Rótulo').fill('Impressora do térreo')
   await campo(p, 'Grupo que pode mostrar').fill('lastro-redes')
   await valor.fill('Valor-Que-Nao-Repete-93')
@@ -767,10 +809,141 @@ async function espera(p) {
   passo('Mais no toque: alvos de 44 px, Mover e Arquivar')
 }
 
+/** Dois espaços. Só há conta local aqui: o que o não administrador vê é simulado na resposta. */
+async function espacos(p) {
+  const botaoEspaco = (nome) => p.getByRole('group', { name: 'Espaço' }).getByRole('button', { name: nome, exact: true })
+  const marcado = async (nome) => {
+    assert.equal(await botaoEspaco(nome).getAttribute('aria-pressed'), 'true')
+    // Marcado por mais que a cor.
+    assert.notEqual(await botaoEspaco(nome).evaluate((e) => getComputedStyle(e).boxShadow), 'none')
+  }
+  await p.goto('/')
+  await entrar(p)
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await marcado('Humano')
+
+  await botaoEspaco('IA').click()
+  await visivel(p.getByRole('heading', { name: 'O espaço IA está vazio' }))
+  await marcado('IA')
+  assert.equal(await lateral(p).getByRole('link', { name: 'geral', exact: true }).count(), 0)
+  await capturar(p, 'ia-vazio')
+
+  await botao(p, '+ Novo grupo').click()
+  const dialogo = p.getByRole('dialog')
+  assert.equal(await campo(dialogo, 'Quem vê (grupo do AD)').count(), 0)
+  await campo(dialogo, 'Nome').fill('Rascunhos')
+  await botao(dialogo, 'Salvar').click()
+  await botao(p, 'Novo canal em Rascunhos').click()
+  assert.equal(await campo(dialogo, 'Quem vê (grupo do AD)').count(), 0)
+  assert.deepEqual(await dialogo.getByRole('combobox', { name: 'Grupo' }).locator('option').allInnerTexts(), ['Rascunhos'])
+  await campo(dialogo, 'Nome').fill('notas')
+  await botao(dialogo, 'Salvar').click()
+  await irAoCanal(p, 'notas')
+  const caixa = campo(p, 'Escrever em #notas')
+  await caixa.fill('Resumo gerado sobre os switches')
+  await caixa.press('Enter')
+  const nota = info(p, 'Resumo gerado sobre os switches')
+  await visivel(nota.getByText('não revisado'))
+  await visivel(p.getByText('só administradores'))
+  await capturar(p, 'ia-canal')
+
+  // Cada espaço lembra o seu canal; endereço direto abre no espaço dele.
+  await botaoEspaco('Humano').click()
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await irAoCanal(p, 'avisos')
+  await botaoEspaco('IA').click()
+  await visivel(p.getByRole('heading', { level: 1, name: 'notas' }))
+  const endereco = new URL(p.url()).pathname
+  await botaoEspaco('Humano').click()
+  await visivel(p.getByRole('heading', { level: 1, name: 'avisos' }))
+  await p.goto(endereco)
+  await visivel(p.getByRole('heading', { level: 1, name: 'notas' }))
+  await marcado('IA')
+
+  // Ctrl+K, busca e Novidades cobrem os dois espaços e dizem quando é da IA.
+  await p.keyboard.press('Control+k')
+  await campo(p, 'Nome do canal').fill('notas')
+  await visivel(p.getByRole('dialog').getByRole('button', { name: /notas.*IA/ }))
+  await p.keyboard.press('Escape')
+  await p.getByRole('searchbox', { name: 'Buscar', exact: true }).fill('switches')
+  await visivel(lateral(p).getByRole('link', { name: /Resumo gerado.*IA/ }))
+  await p.getByRole('searchbox', { name: 'Buscar', exact: true }).fill('')
+  await lateral(p).getByRole('link', { name: 'Novidades' }).click()
+  await visivel(p.getByRole('link', { name: '#notas (IA)' }))
+  await marcado('IA')
+  passo('espaço IA: vazio explicado, sem "quem vê", selo, um canal lembrado por espaço')
+
+  // Mover nos dois sentidos pede confirmação.
+  await irAoCanal(p, 'notas')
+  const mover = async (q, titulo, destino, aceitar) => {
+    await info(q, titulo).hover()
+    await botao(info(q, titulo), `Mais ações de ${titulo}`).click()
+    await botao(info(q, titulo), `Mover ${titulo}`).click()
+    await q.getByRole('combobox', { name: 'Canal de destino' }).selectOption({ label: destino })
+    const pergunta = confirmacao(q, aceitar)
+    await botao(q.getByRole('dialog'), 'Mover').click()
+    return pergunta
+  }
+  const titulo = 'Resumo gerado sobre os switches'
+  const paraHumano = await mover(p, titulo, 'avisos', false)
+  assert.match(paraHumano, /todos que entram/)
+  assert.match(paraHumano, /revisões antigas/)
+  assert.match(paraHumano, /quem revisou/)
+  await botao(p.getByRole('dialog'), 'Cancelar').click()
+  await mover(p, titulo, 'avisos', true)
+  await nota.waitFor({ state: 'detached' })
+  await botaoEspaco('Humano').click()
+  await irAoCanal(p, 'avisos')
+  await visivel(nota)
+  assert.equal(await nota.getByText('não revisado').count(), 0)
+  assert.match(await mover(p, titulo, 'notas', true), /Quem não é administrador deixa de ver/)
+  await nota.waitFor({ state: 'detached' })
+  passo('mover entre os espaços pede confirmação nos dois sentidos')
+
+  await lateral(p).getByRole('link', { name: 'Pessoas' }).click()
+  await visivel(p.getByRole('row', { name: new RegExp(`${LOGIN} administrador`) }))
+
+  // Só teclado.
+  await p.goto('/')
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await botaoEspaco('IA').focus()
+  await p.keyboard.press('Enter')
+  await visivel(p.getByRole('heading', { level: 1, name: 'notas' }))
+  await marcado('IA')
+  await p.keyboard.press('Shift+Tab')
+  await p.keyboard.press('Space')
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await marcado('Humano')
+  await p.setViewportSize({ width: 390, height: 844 })
+  await botao(p, 'Menu').click()
+  await botaoEspaco('IA').click()
+  await marcado('IA')
+  await p.screenshot({ path: `${CAPTURAS}/ia-menu-390.png` })
+  await acessivel(p, 'menu IA 390')
+  assert.ok((await botaoEspaco('IA').boundingBox()).height >= 44)
+  await p.setViewportSize({ width: 1440, height: 900 })
+  passo('troca de espaço por mouse e teclado, 1440 e 390')
+
+  const comum = await sessao()
+  await comum.route(/\/api\/sessao(\/local)?$/, async (rota) => {
+    const r = await rota.fetch()
+    if (!r.ok()) return rota.fulfill({ response: r })
+    await rota.fulfill({ response: r, json: { ...(await r.json()), admin: false } })
+  })
+  await comum.goto('/')
+  await entrar(comum)
+  await visivel(comum.getByRole('heading', { level: 1, name: 'geral' }))
+  assert.equal(await comum.getByRole('group', { name: 'Espaço' }).count(), 0)
+  await comum.goto('/ia')
+  await visivel(comum.getByRole('heading', { name: 'Não encontrado' }))
+  await comum.context().close()
+  passo('quem não é administrador vê a lateral sem os botões')
+}
+
 const modo = process.argv[2]
 const pagina = await sessao()
 try {
-  await { 'sem-cofre': semCofre, completo, espera, teclado }[modo](pagina)
+  await { 'sem-cofre': semCofre, completo, espera, espacos, teclado }[modo](pagina)
 } catch (e) {
   problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
   await pagina.screenshot({ path: `${CAPTURAS}/falha.png` })

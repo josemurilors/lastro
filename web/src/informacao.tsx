@@ -19,6 +19,9 @@ export function Item({ info, canalId, editando, editar, salvo, arquivar, inteira
   arquivar?: () => Promise<void>
   inteira?: boolean
 }) {
+  const { categorias } = useContext(App)
+  // Na IA tudo é não revisado: quem sai dela é que ganha a revisão.
+  const daIa = acharCanal(categorias, canalId)?.grupo.espaco === 'ia'
   const [diff, setDiff] = useState(false)
   const [tudo, setTudo] = useState(false)
   const [mover, setMover] = useState(false)
@@ -31,6 +34,7 @@ export function Item({ info, canalId, editando, editar, salvo, arquivar, inteira
     <article className="info" tabIndex={-1} id={`info-${info.id}`} aria-label={info.titulo}>
       <header>
         <b>{nome(info.autor)}</b> <time dateTime={info.criado_em} title={quando(info.criado_em)}>{hora(info.criado_em)}</time>
+        {daIa && <span className="etiqueta">não revisado</span>}
         {info.numero > 1 && (
           <button type="button" className="ligacao ver-diff" aria-expanded={diff} title={`editado por ${nome(info.editor)} em ${quando(info.atualizado_em)}`} onClick={() => setDiff(!diff)}>
             (editado)
@@ -178,7 +182,15 @@ function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void 
           const destino = acharCanal(categorias, para)!
           const antes = requisitos(origem.grupo.grupo_leitura, origem.canal.grupo_leitura)
           const depois = requisitos(destino.grupo.grupo_leitura, destino.canal.grupo_leitura)
-          if (abre(antes, depois) && !confirm(`1 informação passa a ser vista por ${quemVe(depois)}. As senhas continuam só para quem já podia vê-las. Mover mesmo assim?`)) return
+          let pergunta: string | undefined
+          if (origem.grupo.espaco !== destino.grupo.espaco)
+            pergunta =
+              destino.grupo.espaco === 'ia'
+                ? 'Mover para o espaço IA? Quem não é administrador deixa de ver esta informação e o histórico dela.'
+                : `Mover para o Humano? Passa a ser vista por ${quemVe(depois)}, com todo o histórico, inclusive revisões antigas. Você fica registrado como quem revisou. As senhas continuam só para quem já podia vê-las.`
+          else if (abre(antes, depois))
+            pergunta = `1 informação passa a ser vista por ${quemVe(depois)}. As senhas continuam só para quem já podia vê-las. Mover mesmo assim?`
+          if (pergunta && !confirm(pergunta)) return
           setMovendo(true)
           try {
             await api('PUT', `/documentos/${id}/canal`, { canal_id: para })
@@ -193,7 +205,7 @@ function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void 
         <label htmlFor="destino">Canal de destino</label>
         <select id="destino" name="canal" required>
           {categorias.map((g) => (
-            <optgroup key={g.id} label={g.nome}>
+            <optgroup key={g.id} label={g.espaco === 'ia' ? `IA · ${g.nome}` : g.nome}>
               {g.canais.filter((c) => c.id !== de && !c.arquivado_em).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </optgroup>
           ))}

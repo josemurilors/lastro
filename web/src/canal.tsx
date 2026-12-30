@@ -31,7 +31,7 @@ export function AvisoDeSenha({ r }: { r: Salvo }) {
 }
 
 export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
-  const { categorias, versao, atualizar, eu } = useContext(App)
+  const { categorias, versao, atualizar, eu, ad } = useContext(App)
   const achado = acharCanal(categorias, id)
   const [lista, setLista] = useState<Informacao[]>()
   const [mais, setMais] = useState(false)
@@ -65,7 +65,8 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
       if (maior.current && chegaram && !noFim()) setNovas((n) => n + chegaram)
       else if (noFim()) ancora.current = 'fim'
       maior.current = Math.max(maior.current, ...p.itens.map((i) => i.id))
-      const corte = p.itens[0]?.id ?? Infinity
+      // Sem `mais`, o que veio é tudo: guardar o anterior deixaria na tela o que saiu do canal.
+      const corte = p.mais ? p.itens[0].id : 0
       // As mais antigas já carregadas ficam; do corte em diante vale o que veio agora.
       setLista((l) => [...(l ?? []).filter((i) => i.id < corte), ...p.itens])
       if (!lista) setMais(p.mais)
@@ -111,7 +112,7 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
         <h1>
           {canal.restrito && <Cadeado />} {canal.nome}
         </h1>
-        <span className="discreto">{grupo.nome} · {quemVe(reqs)}</span>
+        <span className="discreto">{grupo.nome} · {grupo.espaco === 'ia' ? 'só administradores' : quemVe(reqs)}</span>
         {admin}
         <label htmlFor="no-canal" className="so-leitor">Buscar no canal</label>
         <input id="no-canal" type="search" placeholder="Buscar no canal" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -213,7 +214,7 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
             <Caixa
               canalId={id}
               nome={canal.nome}
-              restrito={canal.restrito}
+              semPerguntar={canal.restrito || (grupo.espaco === 'ia' && ad)}
               blocos={(texto) => {
                 if (texto.trim() && !rascunhos.has(`novo:${id}`)) {
                   const { titulo, conteudo } = tituloDe(texto)
@@ -254,10 +255,11 @@ function Busca({ canal, q }: { canal: number; q: string }) {
   )
 }
 
-function Caixa({ canalId, nome, restrito, blocos, editarUltima, enviada }: {
+function Caixa({ canalId, nome, semPerguntar, blocos, editarUltima, enviada }: {
   canalId: number
   nome: string
-  restrito: boolean
+  /** O servidor já sabe quem verá uma senha deste canal. */
+  semPerguntar: boolean
   blocos: (texto: string) => void
   editarUltima: () => void
   enviada: (r: Salvo) => void
@@ -282,7 +284,7 @@ function Caixa({ canalId, nome, restrito, blocos, editarUltima, enviada }: {
   }
   const linhas = texto.split('\n')
   const claras = suspeitas(texto).filter((n) => !ignoradas.includes(linhas[n]))
-  const pedeGrupo = (!restrito && !!vaoParaOCofre(texto)?.length) || falha?.corpo.campo === 'grupo_segredo'
+  const pedeGrupo = (!semPerguntar && !!vaoParaOCofre(texto)?.length) || falha?.corpo.campo === 'grupo_segredo'
 
   async function enviar() {
     if (!texto.trim() || emEnvio.has(canalId)) return

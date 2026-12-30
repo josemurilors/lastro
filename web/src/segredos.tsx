@@ -38,21 +38,24 @@ export function Segredos() {
         <p className="discreto">Nenhum segredo que você possa ver.</p>
       ) : (
         <div className="rolagem">
-          <table className="tabela">
-            <thead>
-              <tr><th>Rótulo</th><th>Tipo e grupo</th><th>Última troca</th><th>Ações</th></tr>
+          {/* Os papéis explícitos mantêm a tabela para o leitor de tela quando o CSS a empilha. */}
+          <table className="tabela empilha" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                {['Rótulo', 'Tipo e grupo', 'Última troca', 'Ações'].map((t) => <th key={t} role="columnheader">{t}</th>)}
+              </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {dados.itens.map((s) => (
-                <tr key={s.id}>
-                  <td>
+                <tr key={s.id} role="row">
+                  <td role="cell">
                     {s.rotulo}
                     <div className="etiqueta">{`{{secret:${s.id}}}`}</div>
                     {!s.protegida && <div className="discreto">sem proteção do filtro</div>}
                   </td>
-                  <td>{s.tipo}<div className="discreto">{s.grupo_leitura}</div></td>
-                  <td>{nome(s.alterado_por)}<div className="discreto">{quando(s.trocado_em)}</div></td>
-                  <td>
+                  <td role="cell">{s.tipo}<div className="discreto">{s.grupo_leitura}</div></td>
+                  <td role="cell">{nome(s.alterado_por)}<div className="discreto">{quando(s.trocado_em)}</div></td>
+                  <td role="cell">
                     <div className="acoes">
                       <Revelar id={s.id} rotulo={s.rotulo} />
                       <button type="button" aria-label={`Trocar ${s.rotulo}`} onClick={() => setTroca(s)}>Trocar</button>

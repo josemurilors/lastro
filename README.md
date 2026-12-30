@@ -51,6 +51,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Grupo ou canal restrito a um grupo do AD, que quem está fora não vê.
 - Cópia de segurança diária cifrada, com restauração.
 - Troca de senha da conta local pelo painel.
+- Dois espaços, Humano e IA ([docs/espacos.md](docs/espacos.md)); o da IA só administradores veem. As IAs ainda não escrevem nele.
 - Aviso quando o servidor demora, sem perder o texto.
 
 **Não faz:** terminal remoto, chamada a modelos de IA, sincronização entre instalações.
@@ -59,7 +60,6 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 
 | Item | Especificação | Estado |
 | --- | --- | --- |
-| Espaços Humano e IA | [docs/espacos.md](docs/espacos.md) | em andamento |
 | Importar e exportar em Markdown | [docs/pacote.md](docs/pacote.md) | especificado |
 | Permissões com contas e equipes locais e AD como complemento | [docs/permissoes.md](docs/permissoes.md) | especificado |
 | Identidade própria para cada IA | [docs/espacos.md](docs/espacos.md) | especificado |
@@ -123,6 +123,7 @@ docs/         especificações, inclusive do que ainda não existe
 
 - Edição em cima de versão velha é recusada com 409 e devolve a versão atual.
 - O autor vem sempre da sessão; usuário nunca é apagado, só desativado.
+- Dois espaços: **Humano** (o que as pessoas escrevem) e **IA** (o que as IAs escrevem). O espaço IA só existe para administradores, não tem "quem vê" e marca tudo como "não revisado" até alguém mover para o Humano ([detalhes](docs/espacos.md)).
 - Grupo ou canal restrito a um grupo do AD não aparece para quem está fora dele (lista, busca, novidades e endereço direto respondem como se não existisse). Canal restrito dentro de grupo restrito exige os dois. A conta local vê tudo.
 - `||valor||` no texto vai para o cofre e vira `{{secret:id}}` antes de chegar ao banco; sem cofre, nada é salvo. Vale fora de bloco de código: `a || b || c` numa linha guarda `b`, e a caixa mostra isso antes de enviar.
 - A API não altera nem apaga revisões ou auditoria; `verificar_auditoria()` e `verificar_revisoes()` acusam adulteração.

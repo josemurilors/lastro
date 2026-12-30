@@ -13,7 +13,7 @@ Sem cards inchados, gradiente, brilho, emoji, avatar decorativo, estatística de
 
 ## Layout
 Três áreas em tela cheia, só tema escuro nesta entrega. Os canais seguem `canais.md`.
-- **Esquerda, 256 px:** busca, Novidades (feed geral), grupos que recolhem, com seus canais, cadeado nos restritos e **+** no grupo para o administrador criar canal; `◇ hermes` separado; Segredos, Pessoas, quem está logado e Sair. Linhas de 32 px: cabem dezenas de canais.
+- **Esquerda, 256 px:** busca, Novidades (feed geral), grupos que recolhem, com seus canais, cadeado nos restritos e **+** no grupo para o administrador criar canal; no topo, para o administrador, os botões **Humano** e **IA**, com os grupos do espaço atual abaixo (ver `docs/espacos.md`); Segredos, Pessoas, quem está logado e Sair. Linhas de 32 px: cabem dezenas de canais.
 - **Centro:** o canal aberto. Topo com nome, cadeado, quem vê e busca no canal. No meio, as informações em ordem de criação, a mais nova embaixo, separadas por dia; abre no fim e carrega as antigas ao subir. No pé, fixa, a caixa de escrever com o **+** à esquerda. Também Segredos, Pessoas, Novidades e a comparação em tela cheia.
 - **Direita, 400 px, só quando algo é aberto:** documento, edição, histórico ou diff do registro escolhido. Fecha com `Esc`. A lista não perde a posição.
 - Abaixo de 1280 px o painel direito cobre a lista. Abaixo de 768 px, uma área por vez.

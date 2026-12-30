@@ -61,14 +61,14 @@ function Novidade({ e }: { e: Evento }) {
   const { categorias } = useContext(App)
   const [expandido, setExpandido] = useState(false)
   const doc = e.documento_id !== undefined && e.numero !== undefined
-  const canal = acharCanal(categorias, e.canal_id)?.canal
+  const { canal, grupo } = acharCanal(categorias, e.canal_id) ?? {}
   return (
     <article className="novidade" tabIndex={-1} aria-label={`${e.autor ? nome(e.autor) : 'sistema'} ${ACOES[e.acao]} ${e.titulo ?? e.rotulo ?? ''}`}>
       {e.autor && <Etiqueta numero={e.numero} autor={e.autor} em={e.quando} />}
       <p>
         {e.autor ? nome(e.autor) : 'Sistema'} {ACOES[e.acao]}{' '}
         {doc ? <Link para={`/documentos/${e.documento_id}`}>{e.titulo}</Link> : <Link para="/segredos">{e.rotulo}</Link>}
-        {canal && <> em <Link para={enderecoDo(canal)}>#{canal.nome}</Link></>}
+        {canal && <> em <Link para={enderecoDo(canal)}>#{canal.nome}{grupo?.espaco === 'ia' && ' (IA)'}</Link></>}
       </p>
       {e.resumo && <p className="discreto">{e.resumo}</p>}
       {doc && (

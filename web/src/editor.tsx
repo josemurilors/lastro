@@ -1,11 +1,11 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ErroApi, explicar, type Documento, type Salvo } from './api'
 import { analisar, type Bloco, deFicha, esconder, mudar, pareceFicha, serializar, suspeitas, vaoParaOCofre } from './blocos'
 import { acharCanal } from './canais'
 import { Aviso, Campo, Conferir, Envio, Link, nome, obrigatorio, useCampos } from './comum'
 import { App } from './contexto'
 import { comparar, Diff } from './diff'
-import { assinatura, type BlocoEd, type Rascunho, rascunhos, sujo } from './rascunhos'
+import { assinarCaixas, assinatura, avisarCaixas, type BlocoEd, emEnvio, falhas, type Rascunho, rascunhos, sujo } from './rascunhos'
 
 let proximo = 1
 const comChave = (b: Bloco): BlocoEd => ({ ...b, k: proximo++ })
@@ -63,11 +63,25 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
   /** `descartar` falso: fecha guardando o rascunho (Esc). */
   fechar: (descartar: boolean) => void
 }) {
-  const { categorias, atualizar } = useContext(App)
+  const { categorias, atualizar, ad } = useContext(App)
   const [r, setR] = useState(() => rascunhos.get(chave) ?? inicial)
   const [markdown, setMarkdown] = useState<string>()
-  const [falha, setFalha] = useState<ErroApi>()
-  const [enviando, setEnviando] = useState(false)
+  // Fora do componente: trocar de canal não pode destravar nem esquecer um envio no ar.
+  const falha = useSyncExternalStore(assinarCaixas, () => falhas.get(chave))
+  const enviando = useSyncExternalStore(assinarCaixas, () => emEnvio.has(chave))
+  const setFalha = (f?: ErroApi) => {
+    if (f) falhas.set(chave, f)
+    else falhas.delete(chave)
+    avisarCaixas()
+  }
+  /** Este editor é o que enviou: ele mesmo fecha pelo `salvo`. */
+  const enviou = useRef(false)
+  const estavaEnviando = useRef(enviando)
+  useEffect(() => {
+    // Editor reaberto durante o envio: se deu certo, o rascunho sumiu e não há o que editar.
+    if (estavaEnviando.current && !enviando && !enviou.current && !rascunhos.has(chave)) fechar(true)
+    estavaEnviando.current = enviando
+  }, [enviando])
   const [ignoradas, setIgnoradas] = useState<string[]>([])
   const [avisar, setAvisar] = useState(false)
   const [removido, setRemovido] = useState<{ b: BlocoEd; i: number }>()
@@ -76,10 +90,11 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
   const form = useRef<HTMLFormElement>(null)
 
   const conteudo = markdown ?? serializar(r.blocos)
-  const canal = acharCanal(categorias, canalId)?.canal
+  const achado = acharCanal(categorias, canalId)
+  const semPerguntar = achado?.canal.restrito || (achado?.grupo.espaco === 'ia' && ad)
   const soTexto = markdown ?? r.blocos.filter((b) => b.tipo === 'texto' || b.tipo === 'campos').map((b) => b.bruto).join('\n')
   const temSenhaNova = r.blocos.some((b) => b.tipo === 'senha' && b.valor) || !!vaoParaOCofre(soTexto)?.length
-  const pedeGrupo = (temSenhaNova && !canal?.restrito) || falha?.corpo.campo === 'grupo_segredo'
+  const pedeGrupo = (temSenhaNova && !semPerguntar) || falha?.corpo.campo === 'grupo_segredo'
   const linhas = conteudo.split('\n')
   const claras = suspeitas(conteudo).filter((n) => !ignoradas.includes(linhas[n]))
   const conflito = falha?.status === 409 ? falha.corpo.atual : undefined
@@ -123,8 +138,11 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
   }
 
   async function salvar() {
+    if (emEnvio.has(chave)) return
     if (claras.length) return setAvisar(true)
-    setEnviando(true)
+    const foco = document.activeElement as HTMLElement | null
+    enviou.current = true
+    emEnvio.add(chave)
     setFalha(undefined)
     const corpo = { titulo: r.titulo.trim(), conteudo: conteudo.replace(/\n*$/, r.cauda), // salvar sem mexer não muda um caractere
       resumo: r.resumo, grupo_segredo: r.grupo || null }
@@ -137,7 +155,12 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
       salvo(resposta)
     } catch (x) {
       setFalha(x instanceof ErroApi ? x : new ErroApi(0, { erro: 'algo falhou' }))
-      setEnviando(false)
+      enviou.current = false
+      // Os campos destravam no próximo desenho; só então o foco volta.
+      requestAnimationFrame(() => foco?.focus())
+    } finally {
+      emEnvio.delete(chave)
+      avisarCaixas()
     }
   }
 
@@ -162,6 +185,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
         }
       }}
     >
+      <fieldset className="trava" disabled={enviando}>
       <label htmlFor={`${chave}-titulo`}>Título</label>
       <input
         id={`${chave}-titulo`}
@@ -306,13 +330,16 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
           {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
         </Aviso>
       )}
+      </fieldset>
       <div className="acoes envio">
         <Envio className="principal" ocupado={enviando} fazendo={id ? 'Salvando…' : 'Enviando…'} disabled={!!conflito}>{id ? 'Salvar' : 'Enviar'}</Envio>
         <button
           type="button"
+          disabled={enviando}
           onClick={() => {
             if (sujo(r) && !confirm('Descartar o que não foi salvo?')) return
             rascunhos.delete(chave)
+            setFalha(undefined)
             fechar(true)
           }}
         >

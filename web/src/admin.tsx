@@ -1,10 +1,10 @@
 import { useContext, useState } from 'react'
-import { api, type Canal, type Categoria } from './api'
+import { api, type Canal, type Categoria, type Espaco } from './api'
 import { abre, quemVe, requisitos } from './canais'
 import { Campo, Dialogo, Envio, Falha, obrigatorio, type Regra, useCampos } from './comum'
 import { App } from './contexto'
 
-export type Alvo = { grupo?: Categoria; canal?: Canal; novo?: 'grupo' | 'canal' }
+export type Alvo = { grupo?: Categoria; canal?: Canal; novo?: 'grupo' | 'canal'; espaco?: Espaco }
 
 const REGRAS: Record<string, Regra> = {
   nome: obrigatorio('Dê um nome. Ex.: reforma', 100),
@@ -20,11 +20,13 @@ export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }
   const campos = useCampos(REGRAS)
   const eCanal = alvo.novo === 'canal' || !!alvo.canal
   const item = eCanal ? alvo.canal : alvo.grupo
+  const espaco = alvo.grupo?.espaco ?? alvo.espaco ?? 'humano'
+  const daIa = espaco === 'ia'
   const titulo = `${item ? 'Editar' : 'Novo'} ${eCanal ? 'canal' : 'grupo'}`
 
   async function salvar(dados: FormData) {
     const nome = String(dados.get('nome')).trim()
-    const quem = String(dados.get('quem')).trim() || null
+    const quem = String(dados.get('quem') ?? '').trim() || null
     const ordem = Number(dados.get('ordem')) || 0
     const arquivado = dados.get('arquivado') === 'on'
     const destino = eCanal ? categorias.find((c) => c.id === Number(dados.get('categoria')))! : undefined
@@ -46,11 +48,11 @@ export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }
       if (eCanal) {
         const corpo = { categoria_id: destino!.id, nome, ordem, grupo_leitura: quem }
         if (alvo.canal) await api('PUT', `/canais/${alvo.canal.id}`, { ...corpo, arquivado })
-        else await api('POST', '/canais', { ...corpo, espaco: dados.get('espaco') })
+        else await api('POST', '/canais', corpo)
       } else {
         const corpo = { nome, ordem, grupo_leitura: quem }
         if (alvo.grupo) await api('PUT', `/categorias/${alvo.grupo.id}`, { ...corpo, arquivada: arquivado })
-        else await api('POST', '/categorias', corpo)
+        else await api('POST', '/categorias', { ...corpo, espaco })
       }
       atualizar()
       fechar()
@@ -68,17 +70,15 @@ export function Administrar({ alvo, fechar }: { alvo: Alvo; fechar: () => void }
           <>
             <label htmlFor="a-categoria">Grupo</label>
             <select id="a-categoria" name="categoria" defaultValue={alvo.grupo?.id}>
-              {categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+              {categorias.filter((c) => c.espaco === espaco).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </select>
           </>
         )}
-        {alvo.novo === 'canal' && (
-          <>
-            <label htmlFor="a-espaco">Espaço</label>
-            <select id="a-espaco" name="espaco"><option>humano</option><option>hermes</option></select>
-          </>
+        {daIa ? (
+          <p className="discreto">Espaço IA: só administradores veem.</p>
+        ) : (
+          <Campo campos={campos} rotulo="Quem vê (grupo do AD)" id="a-quem" name="quem" defaultValue={item?.grupo_leitura ?? ''} maxLength={200} autoComplete="off" dica={eCanal ? 'Vazio: quem vê o grupo. Preenchido: só quem passa nos dois.' : 'Vazio: todos que entram.'} />
         )}
-        <Campo campos={campos} rotulo="Quem vê (grupo do AD)" id="a-quem" name="quem" defaultValue={item?.grupo_leitura ?? ''} maxLength={200} autoComplete="off" dica={eCanal ? 'Vazio: quem vê o grupo. Preenchido: só quem passa nos dois.' : 'Vazio: todos que entram.'} />
         <Campo campos={campos} rotulo="Ordem" id="a-ordem" name="ordem" type="number" defaultValue={item?.ordem ?? 0} />
         {item && (
           <label className="marcar">

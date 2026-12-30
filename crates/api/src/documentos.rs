@@ -336,7 +336,7 @@ async fn buscar_atual(estado: &Estado, visao: &Visao, id: i64) -> Resposta {
         estado,
         visao,
         "SELECT jsonb_build_object(
-            'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', c.espaco, 'arquivado_em', d.arquivado_em,
+            'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', g.espaco, 'arquivado_em', d.arquivado_em,
             'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo, 'resumo', r.resumo,
             'criada_em', r.criada_em,
             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo),
@@ -344,9 +344,10 @@ async fn buscar_atual(estado: &Estado, visao: &Visao, id: i64) -> Resposta {
                         (SELECT a.id FROM documentos a WHERE lower(a.titulo) = lower(l.texto_alvo)
                          AND a.canal_id = ANY($2) ORDER BY a.id LIMIT 1))
                         ORDER BY l.texto_alvo), '[]') FROM links l WHERE l.origem_id = d.id))
-          || CASE WHEN c.espaco = 'hermes' THEN jsonb_build_object('estado_revisao', d.estado_revisao) ELSE '{}' END
+          || CASE WHEN g.espaco = 'ia' THEN jsonb_build_object('estado_revisao', d.estado_revisao) ELSE '{}' END
          FROM documentos d
          JOIN canais c ON c.id = d.canal_id
+         JOIN categorias g ON g.id = c.categoria_id
          JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
          JOIN usuarios u ON u.id = r.autor_id
          WHERE d.id = $1 AND d.canal_id = ANY($2)",
@@ -563,7 +564,8 @@ pub struct Mudanca {
     canal_id: i64,
 }
 
-/// Move o documento entre canais; exige enxergar os dois.
+/// Move o documento entre canais; exige enxergar os dois. Sair da IA conta como revisão por quem
+/// moveu; entrar nela volta a "não revisado".
 pub async fn mover(
     State(estado): State<Arc<Estado>>,
     eu: Autenticado,
@@ -579,15 +581,34 @@ pub async fn mover(
         .fetch_one(&mut *tx)
         .await?;
     if de != m.canal_id {
-        sqlx::query("UPDATE documentos SET canal_id = $2 WHERE id = $1")
-            .bind(id)
-            .bind(m.canal_id)
-            .execute(&mut *tx)
-            .await?;
+        let (espaco_de, espaco_para): (String, String) = sqlx::query_as(
+            "SELECT a.espaco, b.espaco FROM canais x JOIN categorias a ON a.id = x.categoria_id,
+                    canais y JOIN categorias b ON b.id = y.categoria_id
+             WHERE x.id = $1 AND y.id = $2",
+        )
+        .bind(de)
+        .bind(m.canal_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut detalhes = json!({ "de": de, "para": m.canal_id });
+        if espaco_de != espaco_para {
+            detalhes["revisado"] = json!(espaco_de == "ia");
+        }
+        sqlx::query(
+            "UPDATE documentos SET canal_id = $2,
+               estado_revisao = CASE WHEN $3 THEN 'revisado' WHEN $4 THEN 'nao_revisado' ELSE estado_revisao END
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(m.canal_id)
+        .bind(espaco_de == "ia" && espaco_para != "ia")
+        .bind(espaco_de != "ia" && espaco_para == "ia")
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("SELECT auditar($1, 'documento.movido', 'documento:' || $2, $3)")
             .bind(eu.sessao.usuario)
             .bind(id)
-            .bind(json!({ "de": de, "para": m.canal_id }))
+            .bind(detalhes)
             .execute(&mut *tx)
             .await?;
     }
@@ -612,13 +633,14 @@ pub async fn listar(
     let itens: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(item), '[]') FROM (
            SELECT jsonb_build_object(
-             'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', c.espaco, 'titulo', d.titulo,
+             'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', g.espaco, 'titulo', d.titulo,
              'arquivado_em', d.arquivado_em, 'atualizado_em', r.criada_em,
              'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo)) AS item
            FROM documentos d
            JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
            JOIN usuarios u ON u.id = r.autor_id
            JOIN canais c ON c.id = d.canal_id
+           JOIN categorias g ON g.id = c.categoria_id
            WHERE d.canal_id = ANY($3) AND ($4::bigint IS NULL OR d.canal_id = $4)
              AND ($1::text IS NULL OR d.busca @@ websearch_to_tsquery('pt_sem_acento', $1))
              AND ($2::text IS NULL OR d.tipo = $2)

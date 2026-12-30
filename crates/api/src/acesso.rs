@@ -15,13 +15,17 @@ pub struct Visao {
 impl Visao {
     pub async fn de(estado: &Estado, sessao: &Sessao) -> Result<Visao, Erro> {
         let tudo = sessao.guid.is_none();
+        // O espaço IA é dos administradores, e a regra mora só aqui: tudo mais sai destes ids.
+        let ia = sessao.admin(estado);
         let grupos: Vec<String> = sessao.grupos.iter().map(|g| g.to_lowercase()).collect();
         let categorias: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM categorias
-             WHERE $1 OR grupo_leitura IS NULL OR lower(grupo_leitura) = ANY($2)",
+             WHERE CASE espaco WHEN 'ia' THEN $3
+                   ELSE $1 OR grupo_leitura IS NULL OR lower(grupo_leitura) = ANY($2) END",
         )
         .bind(tudo)
         .bind(&grupos)
+        .bind(ia)
         .fetch_all(&estado.cfg.pool)
         .await?;
         // O canal só restringe mais: passa pela categoria e pelo canal.
@@ -54,20 +58,25 @@ impl Visao {
         ve.then_some(()).ok_or(Erro::NaoEncontrado)
     }
 
-    /// Canal visível que aceita informação nova. Devolve o grupo que vale para os segredos dele.
+    /// Canal visível que aceita informação nova. Devolve o grupo que vale para os segredos dele:
+    /// no espaço IA com diretório, o de administradores.
     pub async fn canal_para_escrita(
         &self,
         estado: &Estado,
         id: i64,
     ) -> Result<Option<String>, Erro> {
+        let cfg = &estado.cfg;
+        let da_ia =
+            (cfg.diretorio.is_some() && !cfg.grupo_admin.is_empty()).then_some(&cfg.grupo_admin);
         let linha: Option<(bool, Option<String>)> = sqlx::query_as(
             "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL,
-                    coalesce(c.grupo_leitura, g.grupo_leitura)
+                    CASE g.espaco WHEN 'ia' THEN $3 ELSE coalesce(c.grupo_leitura, g.grupo_leitura) END
              FROM canais c JOIN categorias g ON g.id = c.categoria_id
              WHERE c.id = $1 AND c.id = ANY($2)",
         )
         .bind(id)
         .bind(&self.canais)
+        .bind(da_ia)
         .fetch_optional(&estado.cfg.pool)
         .await?;
         match linha.ok_or(Erro::NaoEncontrado)? {

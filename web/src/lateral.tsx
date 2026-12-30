@@ -1,5 +1,5 @@
 import { type ReactNode, useContext, useEffect, useState } from 'react'
-import { api, type Canal, type Categoria, type Item } from './api'
+import { api, type Canal, type Categoria, type Espaco, type Item } from './api'
 import type { Alvo } from './admin'
 import { enderecoDo } from './canais'
 import { Cadeado } from './canal'
@@ -8,7 +8,9 @@ import { App } from './contexto'
 import { ir } from './rota'
 import { TrocarSenha } from './senha'
 
-export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
+export function Lateral({ espaco, trocarEspaco, canalAtual, caminho, sair, foi, administrar }: {
+  espaco: Espaco
+  trocarEspaco: (e: Espaco) => void
   canalAtual?: number
   caminho: string
   sair: () => void
@@ -37,16 +39,23 @@ export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
           {c.restrito ? <Cadeado /> : <span aria-hidden="true">#</span>} {c.nome}
           {c.arquivado_em && ' (arquivado)'}
         </>,
-        c.id === canalAtual && !/^\/(novidades|segredos|pessoas)/.test(caminho),
+        c.id === canalAtual && !/^\/(novidades|segredos|pessoas|ia$)/.test(caminho),
       )}
     </li>
   )
-  const visiveis = (g: Categoria, espaco: Canal['espaco']) =>
-    g.canais.filter((c) => c.espaco === espaco && (!c.arquivado_em || eu.admin))
-  const hermes = categorias.flatMap((g) => visiveis(g, 'hermes'))
+  const visiveis = (g: Categoria) => g.canais.filter((c) => !c.arquivado_em || eu.admin)
 
   return (
     <nav className="lateral" aria-label="Canais e seções">
+      {eu.admin && (
+        <div className="espacos" role="group" aria-label="Espaço">
+          {(['humano', 'ia'] as const).map((e) => (
+            <button key={e} type="button" aria-pressed={espaco === e} onClick={() => trocarEspaco(e)}>
+              {e === 'ia' ? 'IA' : 'Humano'}
+            </button>
+          ))}
+        </div>
+      )}
       <label htmlFor="busca" className="so-leitor">Buscar</label>
       <input id="busca" type="search" placeholder="Buscar ( / )" value={q} onChange={(e) => setQ(e.target.value)} />
       {termo ? (
@@ -54,14 +63,14 @@ export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
       ) : (
         <>
           {item('/novidades', 'Novidades')}
-          {categorias.filter((g) => !g.arquivada_em || eu.admin).map((g) => (
+          {categorias.filter((g) => g.espaco === espaco && (!g.arquivada_em || eu.admin)).map((g) => (
             <div className="grupo" key={g.id}>
               <details open>
                 <summary>
                   {g.nome}
                   {g.grupo_leitura && <> <Cadeado /></>}
                 </summary>
-                <ul>{visiveis(g, 'humano').map(canal)}</ul>
+                <ul>{visiveis(g).map(canal)}</ul>
               </details>
               {eu.admin && (
                 <span className="grupo-acoes">
@@ -71,13 +80,7 @@ export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
               )}
             </div>
           ))}
-          {eu.admin && <button type="button" className="ligacao" onClick={() => administrar({ novo: 'grupo' })}>+ Novo grupo</button>}
-          {hermes.length > 0 && (
-            <section aria-labelledby="hermes">
-              <h2 id="hermes" className="hermes">◇ hermes</h2>
-              <ul>{hermes.map(canal)}</ul>
-            </section>
-          )}
+          {eu.admin && <button type="button" className="ligacao" onClick={() => administrar({ novo: 'grupo', espaco })}>+ Novo grupo</button>}
         </>
       )}
       <div className="rodape">
@@ -98,7 +101,11 @@ function Achados({ termo, versao, item }: { termo: string; versao: number; item:
   return (
     <section aria-label="Resultado da busca">
       {dados.itens.length ? (
-        <ul>{dados.itens.map((d) => <li key={d.id}>{item(`/documentos/${d.id}`, d.arquivado_em ? `${d.titulo} (arquivado)` : d.titulo)}</li>)}</ul>
+        <ul>
+          {dados.itens.map((d) => (
+            <li key={d.id}>{item(`/documentos/${d.id}`, `${d.titulo}${d.arquivado_em ? ' (arquivado)' : ''}${d.espaco === 'ia' ? ' · IA' : ''}`)}</li>
+          ))}
+        </ul>
       ) : (
         <p className="discreto" role="status">Nada achado.</p>
       )}
@@ -128,7 +135,7 @@ export function TrocaRapida({ fechar, foi }: { fechar: () => void; foi: () => vo
       <ul className="lista-troca">
         {achados.map(({ g, c }) => (
           <li key={c.id}>
-            <button type="button" onClick={() => abrir(c)}># {c.nome} <span className="discreto">{g.nome}</span></button>
+            <button type="button" onClick={() => abrir(c)}># {c.nome} <span className="discreto">{g.nome}{g.espaco === 'ia' && ' · IA'}</span></button>
           </li>
         ))}
       </ul>

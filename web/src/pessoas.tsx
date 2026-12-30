@@ -1,7 +1,7 @@
 import { api, type Autor } from './api'
 import { nome, quando, Situacao, useDados } from './comum'
 
-type Pessoa = Autor & { id: number; desativado_em: string | null; segredos_revelados?: { id: string; rotulo: string }[] }
+type Pessoa = Autor & { id: number; administrador?: boolean; desativado_em: string | null; segredos_revelados?: { id: string; rotulo: string }[] }
 
 export function Pessoas() {
   const { dados, erro, recarregar } = useDados(() => api<{ itens: Pessoa[] }>('GET', '/usuarios'), '')
@@ -19,7 +19,10 @@ export function Pessoas() {
             <tbody>
               {dados.itens.map((p) => (
                 <tr key={p.id}>
-                  <td>{nome(p)}</td>
+                  <td>
+                    {nome(p)}
+                    {p.administrador && <div className="discreto">administrador</div>}
+                  </td>
                   <td className="mono">{p.login}</td>
                   <td>
                     {p.ativo ? 'ativa' : `desativada em ${p.desativado_em ? quando(p.desativado_em) : '?'}`}

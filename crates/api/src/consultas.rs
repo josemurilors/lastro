@@ -119,6 +119,8 @@ pub async fn usuarios(State(estado): State<Arc<Estado>>, eu: Autenticado) -> Res
         "SELECT coalesce(jsonb_agg(
             jsonb_build_object('id', u.id, 'nome', u.nome, 'login', u.login, 'ativo', u.ativo,
                                'desativado_em', u.desativado_em)
+            || CASE WHEN $1 THEN jsonb_build_object('administrador', u.ativo AND (u.tipo = 'local' OR u.administrador))
+               ELSE '{}' END
             || CASE WHEN $1 AND NOT u.ativo THEN jsonb_build_object('segredos_revelados', (
                  SELECT coalesce(jsonb_agg(DISTINCT jsonb_build_object('id', s.id, 'rotulo', s.rotulo)), '[]')
                  FROM auditoria a JOIN segredos s ON a.objeto = 'segredo:' || s.id

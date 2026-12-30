@@ -9,9 +9,10 @@ export type Rascunho = { titulo: string; blocos: BlocoEd[]; resumo: string; base
 export const rascunhos = new Map<string, Rascunho>()
 /** Texto da caixa de cada canal. */
 export const caixas = new Map<number, string>()
-/** Canais com envio em andamento e a falha do último: valem mesmo que a pessoa troque de canal. */
-export const emEnvio = new Set<number>()
-export const falhas = new Map<number, ErroApi>()
+/** Envios em andamento e a falha do último, por canal (caixa) ou chave de rascunho (editor): valem
+    mesmo que a pessoa troque de canal. */
+export const emEnvio = new Set<number | string>()
+export const falhas = new Map<number | string, ErroApi>()
 const ouvintes = new Set<() => void>()
 export const assinarCaixas = (f: () => void) => (ouvintes.add(f), () => void ouvintes.delete(f))
 export const avisarCaixas = () => ouvintes.forEach((f) => f())

@@ -8,7 +8,7 @@ import './estilo.css'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Administrar, type Alvo } from './admin'
-import { api, type Categoria, ErroApi, type Eu, type Item, type Segredo, sessao } from './api'
+import { api, type Categoria, type Espaco, ErroApi, type Eu, type Item, type Segredo, sessao } from './api'
 import { acharCanal, enderecoDo } from './canais'
 import { Canal } from './canal'
 import { Lentos, Link, Situacao, useDados } from './comum'
@@ -68,6 +68,7 @@ function Raiz() {
     <Sessao
       eu={eu}
       cofre={config.dados.cofre}
+      ad={config.dados.ad}
       versao={versao}
       atualizar={() => setVersao((v) => v + 1)}
       sair={async () => {
@@ -97,9 +98,10 @@ function Vencida({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }) {
 
 
 /** Contexto da sessão: canais visíveis, documentos para `[[ligações]]` e rótulos de segredos. */
-function Sessao({ eu, cofre, versao, atualizar, sair, children }: {
+function Sessao({ eu, cofre, ad, versao, atualizar, sair, children }: {
   eu: Eu
   cofre: boolean
+  ad: boolean
   versao: number
   atualizar: () => void
   sair: () => void
@@ -126,7 +128,7 @@ function Sessao({ eu, cofre, versao, atualizar, sair, children }: {
       </main>
     )
   return (
-    <App value={{ eu, cofre, versao, atualizar, categorias: ultimo.categorias }}>
+    <App value={{ eu, cofre, ad, versao, atualizar, categorias: ultimo.categorias }}>
       <Referencias value={ultimo}>
         <Casca sair={sair} />
         {children}
@@ -141,30 +143,53 @@ function Casca({ sair }: { sair: () => void }) {
   const [menu, setMenu] = useState(false)
   const [troca, setTroca] = useState(false)
   const [administrar, setAdministrar] = useState<Alvo>()
-  const [ultimo, setUltimo] = useState<number>()
+  const [espaco, setEspaco] = useState<Espaco>('humano')
+  /** Último canal de cada espaço, só em memória. */
+  const [ultimos, setUltimos] = useState<Partial<Record<Espaco, number>>>({})
+  const manterMenu = useRef(false)
   const centro = useRef<HTMLElement>(null)
 
   const [primeiro, id, acao] = partes
   const numero = (n: string) => Number(busca.get(n)) || 0
-  const primeiroCanal = categorias.flatMap((g) => g.canais).find((c) => !c.arquivado_em)
+  const espacoDe = (canal?: number) => acharCanal(categorias, canal)?.grupo.espaco
+  const primeiroDe = (e: Espaco) => categorias.filter((g) => g.espaco === e).flatMap((g) => g.canais).find((c) => !c.arquivado_em)
+  const primeiroCanal = primeiroDe('humano')
   const doEndereco = primeiro === 'canais' ? parseInt(id ?? '', 10) : undefined
   const documento = primeiro === 'documentos' && /^\d+$/.test(id ?? '') ? id : undefined
   const comparando = documento && acao === 'diff'
   const painel = documento && !comparando && (!acao || acao === 'editar' || acao === 'historico')
-  const canalAtual = doEndereco ?? ultimo
+  const canalAtual = doEndereco ?? ultimos[espaco]
+  const semCanalNaIa = primeiro === 'ia' && eu.admin
+  const noCentro = semCanalNaIa ? 'ia' : espacoDe(doEndereco)
+  const lembrar = (e: Espaco, canal: number) => setUltimos((u) => ({ ...u, [e]: canal }))
+  function trocarEspaco(e: Espaco) {
+    const alvo = acharCanal(categorias, ultimos[e])?.canal ?? primeiroDe(e)
+    // No celular o menu fica aberto, para escolher o canal do outro espaço.
+    manterMenu.current = true
+    setEspaco(e)
+    ir(alvo ? enderecoDo(alvo) : e === 'ia' ? '/ia' : '/')
+  }
   const fecharPainel = () => {
     const c = acharCanal(categorias, canalAtual ?? primeiroCanal?.id)?.canal
     ir(c ? enderecoDo(c) : '/novidades')
   }
 
   useEffect(() => {
-    if (doEndereco) setUltimo(doEndereco)
-  }, [doEndereco])
+    if (!noCentro) return
+    setEspaco(noCentro)
+    if (doEndereco) lembrar(noCentro, doEndereco)
+  }, [doEndereco, noCentro, caminho])
+  // O primeiro canal da IA pode nascer com a tela vazia aberta.
+  useEffect(() => {
+    const c = primeiroDe('ia')
+    if (semCanalNaIa && c) ir(enderecoDo(c))
+  }, [caminho, primeiroDe('ia')?.id])
   useEffect(() => {
     if (caminho === '/' && primeiroCanal) ir(enderecoDo(primeiroCanal))
   }, [caminho, primeiroCanal?.id])
   useEffect(() => {
-    setMenu(false)
+    if (!manterMenu.current) setMenu(false)
+    manterMenu.current = false
     if (!documento) document.title = 'Lastro'
   }, [caminho])
 
@@ -219,6 +244,7 @@ function Casca({ sair }: { sair: () => void }) {
   else if (primeiro === 'pessoas') tela = <Pessoas />
   else if (primeiro === 'novo') tela = <Nova titulo={busca.get('titulo') ?? ''} canal={canalAtual ?? primeiroCanal?.id} />
   else if (comparando) tela = <Comparar id={documento} de={numero('de')} ate={numero('ate')} />
+  else if (semCanalNaIa) tela = <IaVazia />
   else if (primeiro && primeiro !== 'canais' && !painel) tela = <><h1>Não encontrado</h1><p><Link para="/">Ir para o início</Link></p></>
 
   return (
@@ -226,7 +252,7 @@ function Casca({ sair }: { sair: () => void }) {
       <div className="barra">
         <button type="button" aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu</button>
       </div>
-      <Lateral canalAtual={canalAtual} caminho={caminho} sair={sair} foi={() => setMenu(false)} administrar={setAdministrar} />
+      <Lateral espaco={espaco} trocarEspaco={trocarEspaco} canalAtual={canalAtual} caminho={caminho} sair={sair} foi={() => setMenu(false)} administrar={setAdministrar} />
       <main className="centro" ref={centro}>
         {tela ? (
           <div className="folha"><div className="pagina">{tela}</div></div>
@@ -242,13 +268,34 @@ function Casca({ sair }: { sair: () => void }) {
           {acao === 'historico' ? (
             <Historico key={id} id={documento} />
           ) : (
-            <Ler key={id} id={documento} editar={acao === 'editar'} canal={(c) => setUltimo((u) => u ?? c)} />
+            <Ler
+              key={id}
+              id={documento}
+              editar={acao === 'editar'}
+              canal={(c) => {
+                // Endereço direto de uma informação: o centro mostra o canal dela.
+                const e = espacoDe(c)
+                if (!e || ultimos[espaco]) return
+                setEspaco(e)
+                lembrar(e, c)
+              }}
+            />
           )}
         </aside>
       )}
       {troca && <TrocaRapida fechar={() => setTroca(false)} foi={() => setMenu(false)} />}
       {administrar && <Administrar alvo={administrar} fechar={() => setAdministrar(undefined)} />}
     </div>
+  )
+}
+
+function IaVazia() {
+  return (
+    <>
+      <h1>O espaço IA está vazio</h1>
+      <p>Aqui ficam o que as IAs escrevem e os rascunhos para elas. Quem organiza os grupos e canais é a própria IA.</p>
+      <p className="discreto">Só administradores veem este espaço. Você também pode criar um grupo pela lateral.</p>
+    </>
   )
 }
 

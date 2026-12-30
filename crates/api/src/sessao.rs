@@ -44,7 +44,7 @@ pub struct Sessao {
     confirmado_ate: Option<Instant>,
 }
 
-fn contem(grupos: &[String], grupo: &str) -> bool {
+pub(crate) fn contem(grupos: &[String], grupo: &str) -> bool {
     !grupo.is_empty()
         && grupos
             .iter()
@@ -314,13 +314,16 @@ fn abrir(
 
 async fn gravar_pessoa(estado: &Estado, p: &Pessoa) -> Result<(i64, bool), sqlx::Error> {
     sqlx::query_as(
-        "INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES ($1::uuid, $2, $3, 'pessoa')
-         ON CONFLICT (guid_ad) DO UPDATE SET login = excluded.login, nome = excluded.nome
+        "INSERT INTO usuarios (guid_ad, login, nome, tipo, administrador)
+         VALUES ($1::uuid, $2, $3, 'pessoa', $4)
+         ON CONFLICT (guid_ad) DO UPDATE
+         SET login = excluded.login, nome = excluded.nome, administrador = excluded.administrador
          RETURNING id, ativo",
     )
     .bind(&p.guid)
     .bind(&p.login)
     .bind(&p.nome)
+    .bind(contem(&p.grupos, &estado.cfg.grupo_admin))
     .fetch_one(&estado.cfg.pool)
     .await
 }

@@ -550,13 +550,11 @@ async fn documentos_editar_conflito_diff_restaurar_arquivar() {
     }
 
     let local = Cliente::local(&a).await;
-    let canal =
-        json!({ "categoria_id": 1, "nome": "robo", "espaco": "hermes", "grupo_leitura": null });
-    let (_, c, _) = local.pedir("POST", "/canais", Some(canal)).await;
-    let h = json!({ "tipo": "doc", "canal_id": c["id"], "titulo": "h", "conteudo": "c" });
-    let (_, v, _) = ana.pedir("POST", "/documentos", Some(h)).await;
+    let (_, canal_ia) = espaco_ia(&local, "robo").await;
+    let h = json!({ "tipo": "doc", "canal_id": canal_ia, "titulo": "h", "conteudo": "c" });
+    let (_, v, _) = local.pedir("POST", "/documentos", Some(h)).await;
     assert_eq!(
-        ana.get(&format!("/documentos/{}", v["id"])).await["estado_revisao"],
+        local.get(&format!("/documentos/{}", v["id"])).await["estado_revisao"],
         "nao_revisado"
     );
     assert_eq!(
@@ -1332,6 +1330,8 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         );
     }
 
+    // Aberta já aqui: os casos abaixo erram senhas do beto até o limite de tentativas.
+    let beto_ia = Cliente::ad(&a, "beto").await;
     for quem in [&beto, &chefe] {
         for (metodo, _, caminho, corpo, alvo) in &casos {
             let (status, v, _) = quem
@@ -1347,6 +1347,104 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
             }
         }
     }
+    // Espaço IA: quem não é administrador não encontra nada dele em rota nenhuma.
+    let (grupo_ia, canal_ia) = espaco_ia(&local, "isca-ia").await;
+    let corpo = json!({ "tipo": "registro", "canal_id": canal_ia, "titulo": "isca titulo ia",
+        "conteudo": "isca da ia\nSenha: ||Valor-isca-ia-99||", "resumo": "isca motivo" });
+    let (status, v, _) = local.pedir("POST", "/documentos", Some(corpo)).await;
+    assert_eq!(status, 201, "{v}");
+    let (id, segredo) = (v["id"].as_i64().unwrap(), v["segredos"][0]["id"].clone());
+    let segredo = segredo.as_str().unwrap();
+    let edicao =
+        json!({ "base_numero": 1, "titulo": "isca titulo ia", "conteudo": "isca editado" });
+    let rota = format!("/documentos/{id}/revisoes");
+    assert_eq!(local.status("POST", &rota, edicao.clone()).await, 201);
+    for rota in ["/canais", "/documentos", "/feed", "/segredos", "/auditoria"] {
+        let visto = local.get(rota).await.to_string();
+        assert!(
+            visto.contains("isca titulo ia") || visto.contains("isca-ia"),
+            "{rota}"
+        );
+    }
+    let fora: Vec<(&str, String, Option<Value>)> = vec![
+        ("get", format!("/canais/{canal_ia}/informacoes"), None),
+        ("get", format!("/documentos?canal={canal_ia}"), None),
+        ("get", "/documentos?q=isca".into(), None),
+        ("get", format!("/documentos/{id}"), None),
+        ("get", format!("/documentos/{id}/revisoes"), None),
+        ("get", format!("/documentos/{id}/revisoes/1"), None),
+        ("get", format!("/documentos/{id}/diff?de=1&ate=2"), None),
+        (
+            "post",
+            "/documentos".into(),
+            Some(json!({ "tipo": "doc", "canal_id": canal_ia, "titulo": "t", "conteudo": "c" })),
+        ),
+        ("post", rota, Some(edicao)),
+        (
+            "post",
+            format!("/documentos/{id}/restaurar"),
+            Some(json!({ "numero": 1, "base_numero": 2 })),
+        ),
+        (
+            "put",
+            format!("/documentos/{id}/arquivado"),
+            Some(json!({ "arquivado": true })),
+        ),
+        (
+            "put",
+            format!("/documentos/{id}/canal"),
+            Some(json!({ "canal_id": 1 })),
+        ),
+        (
+            "put",
+            format!("/documentos/{aberto}/canal"),
+            Some(json!({ "canal_id": canal_ia })),
+        ),
+        (
+            "put",
+            format!("/segredos/{segredo}/valor"),
+            Some(json!({ "valor": "Qualquer-Coisa-2" })),
+        ),
+        ("post", format!("/segredos/{segredo}/revelar"), None),
+        (
+            "put",
+            format!("/categorias/{grupo_ia}"),
+            Some(json!({ "nome": "x", "grupo_leitura": null })),
+        ),
+        (
+            "put",
+            format!("/canais/{canal_ia}"),
+            Some(json!({ "categoria_id": grupo_ia, "nome": "x", "grupo_leitura": null })),
+        ),
+        (
+            "post",
+            "/canais".into(),
+            Some(json!({ "categoria_id": grupo_ia, "nome": "x", "grupo_leitura": null })),
+        ),
+    ];
+    for (metodo, caminho, corpo) in &fora {
+        let (status, v, _) = beto_ia
+            .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
+            .await;
+        let resposta = v.to_string().to_lowercase();
+        assert!(!resposta.contains("isca"), "{metodo} {caminho}: {resposta}");
+        let busca = caminho.starts_with("/documentos?");
+        assert!(
+            busca || matches!(status.as_u16(), 403 | 404),
+            "{metodo} {caminho}: {status}"
+        );
+    }
+    for (metodo, _, caminho, corpo, _) in &casos {
+        let (_, v, _) = beto_ia
+            .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
+            .await;
+        let resposta = v.to_string().to_lowercase();
+        assert!(
+            !resposta.contains("isca") && !resposta.contains("\"espaco\":\"ia\""),
+            "{metodo} {caminho}: {resposta}"
+        );
+    }
+
     let ligados = local.get(&format!("/documentos/{aberto}")).await;
     assert_eq!(ligados["links"][0]["destino_id"], json!(docs[0].1));
 }
@@ -1666,4 +1764,179 @@ async fn trocar_senha_conta_no_limite_de_tentativas() {
         entra(&a, SENHA_LOCAL).await,
         Err(StatusCode::TOO_MANY_REQUESTS)
     );
+}
+
+/// Grupo e canal no espaço IA, criados por um administrador. Devolve os dois ids.
+async fn espaco_ia(admin: &Cliente, canal: &str) -> (i64, i64) {
+    let corpo = json!({ "nome": format!("IA {canal}"), "espaco": "ia", "grupo_leitura": null });
+    let grupo = criar(admin, "/categorias", corpo).await;
+    let corpo = json!({ "categoria_id": grupo, "nome": canal, "grupo_leitura": null });
+    (grupo, criar(admin, "/canais", corpo).await)
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn espaco_ia_so_para_administradores() {
+    let a = ambiente().await;
+    let chefe = Cliente::ad(&a, "chefe").await; // administrador fora de "rede"
+    let ana = Cliente::ad(&a, "ana").await;
+    let beto = Cliente::ad(&a, "beto").await;
+    let restrito = json!({ "categoria_id": 1, "nome": "so-rede", "grupo_leitura": "rede" });
+    let restrito = criar(&Cliente::local(&a).await, "/canais", restrito).await;
+
+    // Mesmo nome nos dois espaços pode; repetido no mesmo não.
+    let geral = json!({ "nome": "Geral", "espaco": "ia", "grupo_leitura": null });
+    let grupo = criar(&chefe, "/categorias", geral.clone()).await;
+    assert_eq!(chefe.status("POST", "/categorias", geral).await, 422);
+    let notas = json!({ "categoria_id": grupo, "nome": "notas", "grupo_leitura": null });
+    let canal = criar(&chefe, "/canais", notas).await;
+
+    // Sem "quem vê", sem troca de espaço e sem canal que atravesse.
+    for (metodo, rota, corpo) in [
+        (
+            "POST",
+            "/categorias".to_string(),
+            json!({ "nome": "x", "espaco": "ia", "grupo_leitura": "rede" }),
+        ),
+        (
+            "POST",
+            "/categorias".to_string(),
+            json!({ "nome": "x", "espaco": "outro", "grupo_leitura": null }),
+        ),
+        (
+            "PUT",
+            format!("/categorias/{grupo}"),
+            json!({ "nome": "Geral", "grupo_leitura": "rede" }),
+        ),
+        (
+            "PUT",
+            format!("/categorias/{grupo}"),
+            json!({ "nome": "Geral", "espaco": "humano", "grupo_leitura": null }),
+        ),
+        (
+            "POST",
+            "/canais".to_string(),
+            json!({ "categoria_id": grupo, "nome": "y", "grupo_leitura": "rede" }),
+        ),
+        (
+            "PUT",
+            format!("/canais/{canal}"),
+            json!({ "categoria_id": grupo, "nome": "notas", "grupo_leitura": "rede" }),
+        ),
+        (
+            "PUT",
+            format!("/canais/{canal}"),
+            json!({ "categoria_id": 1, "nome": "notas", "grupo_leitura": null }),
+        ),
+        (
+            "PUT",
+            "/canais/1".to_string(),
+            json!({ "categoria_id": grupo, "nome": "geral", "grupo_leitura": null }),
+        ),
+    ] {
+        assert_eq!(
+            chefe.status(metodo, &rota, corpo.clone()).await,
+            422,
+            "{metodo} {rota} {corpo}"
+        );
+    }
+
+    // Senha nascida na IA é do grupo de administradores, sem perguntar.
+    let corpo = json!({ "tipo": "doc", "canal_id": canal, "titulo": "Rascunho da IA",
+        "conteudo": "Senha: ||Valor-da-ia-2026||", "grupo_segredo": "equipe" });
+    let (status, v, _) = chefe.pedir("POST", "/documentos", Some(corpo)).await;
+    assert_eq!(status, 201, "{v}");
+    let id = v["id"].as_i64().unwrap();
+    let segredos = chefe.get("/segredos").await;
+    assert_eq!(segredos["itens"][0]["grupo_leitura"], "equipe-admin");
+
+    // Administrador vê a IA inteira, e nem por isso o canal restrito do Humano.
+    let visto = chefe.get("/canais").await.to_string();
+    assert!(
+        visto.contains("\"espaco\":\"ia\"") && !visto.contains("so-rede"),
+        "{visto}"
+    );
+    let doc = chefe.get(&format!("/documentos/{id}")).await;
+    assert_eq!(
+        (doc["espaco"].as_str(), doc["estado_revisao"].as_str()),
+        (Some("ia"), Some("nao_revisado"))
+    );
+    let rota = format!("/canais/{restrito}/informacoes");
+    assert_eq!(chefe.pedir("GET", &rota, None).await.0, 404);
+
+    // A lista de pessoas marca os administradores, só para administrador.
+    let pessoas = chefe.get("/usuarios").await;
+    for p in pessoas["itens"].as_array().unwrap() {
+        let admin = matches!(p["login"].as_str(), Some("chefe" | "local"));
+        assert_eq!(p["administrador"], admin, "{p}");
+    }
+    assert!(
+        !ana.get("/usuarios")
+            .await
+            .to_string()
+            .contains("administrador")
+    );
+
+    // Mover muda quem vê, nos dois sentidos; para o Humano leva o histórico e registra o revisor.
+    let mover = format!("/documentos/{id}/canal");
+    let doc = format!("/documentos/{id}");
+    assert_eq!(beto.pedir("GET", &doc, None).await.0, 404);
+    assert_eq!(
+        chefe.status("PUT", &mover, json!({ "canal_id": 1 })).await,
+        204
+    );
+    assert_eq!(beto.get(&format!("{doc}/revisoes/1")).await["numero"], 1);
+    assert!(beto.get(&doc).await.get("estado_revisao").is_none());
+    let estado = || async {
+        sqlx::query_scalar::<_, String>("SELECT estado_revisao FROM documentos WHERE id = $1")
+            .bind(id)
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap()
+    };
+    assert_eq!(estado().await, "revisado");
+    let trilha = chefe.get("/auditoria?acao=documento.movido").await;
+    assert_eq!(trilha["itens"][0]["ator"]["login"], "chefe");
+    assert_eq!(trilha["itens"][0]["detalhes"]["revisado"], true);
+    // A senha continua só de quem já podia ver.
+    assert!(
+        !beto
+            .get("/segredos")
+            .await
+            .to_string()
+            .contains("equipe-admin")
+    );
+    assert_eq!(
+        chefe
+            .status("PUT", &mover, json!({ "canal_id": canal }))
+            .await,
+        204
+    );
+    assert_eq!(beto.pedir("GET", &doc, None).await.0, 404);
+    assert_eq!(estado().await, "nao_revisado");
+
+    // Deixou de ser administrador no diretório: perde a IA com a sessão aberta.
+    a.ad.mudar("chefe", |p| p.grupos.retain(|g| g != "equipe-admin"));
+    crate::sincronia::sincronizar(&a.estado).await.unwrap();
+    assert_eq!(chefe.pedir("GET", &doc, None).await.0, 404);
+    assert_eq!(
+        chefe
+            .pedir("GET", &format!("/canais/{canal}/informacoes"), None)
+            .await
+            .0,
+        404
+    );
+    assert!(
+        !chefe
+            .get("/canais")
+            .await
+            .to_string()
+            .contains("\"espaco\":\"ia\"")
+    );
+    let marca: bool =
+        sqlx::query_scalar("SELECT administrador FROM usuarios WHERE login = 'chefe'")
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+    assert!(!marca);
 }

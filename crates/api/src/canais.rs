@@ -40,6 +40,22 @@ fn repetido(e: sqlx::Error) -> Erro {
     e.into()
 }
 
+async fn espaco_de(estado: &Estado, categoria: i64) -> Result<String, Erro> {
+    let espaco = sqlx::query_scalar("SELECT espaco FROM categorias WHERE id = $1")
+        .bind(categoria)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
+    Ok(espaco)
+}
+
+/// No espaço IA quem vê são os administradores; o banco também recusa.
+fn sem_quem_ve(espaco: &str, grupo: Option<&str>) -> Result<(), Erro> {
+    if espaco == "ia" && grupo.is_some() {
+        return Err(Erro::Invalido("o espaço IA não tem quem vê"));
+    }
+    Ok(())
+}
+
 async fn visao_de_admin(estado: &Estado, eu: &Autenticado) -> Result<Visao, Erro> {
     if !eu.sessao.admin(estado) {
         return Err(Erro::Proibido);
@@ -71,10 +87,10 @@ pub async fn listar(
     let v = Visao::de(&estado, &eu.sessao).await?;
     let categorias: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
-            'id', g.id, 'nome', g.nome, 'ordem', g.ordem, 'grupo_leitura', g.grupo_leitura,
+            'id', g.id, 'nome', g.nome, 'espaco', g.espaco, 'ordem', g.ordem, 'grupo_leitura', g.grupo_leitura,
             'arquivada_em', g.arquivada_em,
             'canais', (SELECT coalesce(jsonb_agg(jsonb_build_object(
-                'id', c.id, 'nome', c.nome, 'espaco', c.espaco, 'ordem', c.ordem,
+                'id', c.id, 'nome', c.nome, 'ordem', c.ordem,
                 'grupo_leitura', c.grupo_leitura, 'arquivado_em', c.arquivado_em,
                 'restrito', coalesce(c.grupo_leitura, g.grupo_leitura) IS NOT NULL,
                 'informacoes', (SELECT count(*) FROM documentos d WHERE d.canal_id = c.id))
@@ -93,6 +109,8 @@ pub async fn listar(
 #[derive(Deserialize)]
 pub struct Categoria {
     nome: String,
+    /// `humano` (padrão) ou `ia`. Não muda depois de criado.
+    espaco: Option<String>,
     #[serde(default)]
     ordem: i32,
     #[serde(deserialize_with = "explicito")]
@@ -108,18 +126,25 @@ pub async fn criar_categoria(
 ) -> Result<(StatusCode, Json<Value>), Erro> {
     visao_de_admin(&estado, &eu).await?;
     validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let espaco = c.espaco.as_deref().unwrap_or("humano");
+    if !["humano", "ia"].contains(&espaco) {
+        return Err(Erro::Invalido("espaço desconhecido"));
+    }
+    sem_quem_ve(espaco, c.grupo_leitura.as_deref())?;
     let mut tx = estado.cfg.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO categorias (nome, ordem, grupo_leitura, criado_por) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO categorias (nome, ordem, grupo_leitura, criado_por, espaco)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(&c.nome)
     .bind(c.ordem)
     .bind(&c.grupo_leitura)
     .bind(eu.sessao.usuario)
+    .bind(espaco)
     .fetch_one(&mut *tx)
     .await
     .map_err(repetido)?;
-    let detalhes = json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura });
+    let detalhes = json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura, "espaco": espaco });
     auditar(
         &mut tx,
         eu.sessao.usuario,
@@ -143,6 +168,11 @@ pub async fn alterar_categoria(
         return Err(Erro::NaoEncontrado);
     }
     validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let espaco = espaco_de(&estado, id).await?;
+    if c.espaco.as_ref().is_some_and(|novo| *novo != espaco) {
+        return Err(Erro::Invalido("o espaço de um grupo não muda"));
+    }
+    sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
     let mut tx = estado.cfg.pool.begin().await?;
     sqlx::query(
         "UPDATE categorias SET nome = $2, ordem = $3, grupo_leitura = $4,
@@ -176,8 +206,6 @@ pub struct NovoCanal {
     categoria_id: i64,
     nome: String,
     #[serde(default)]
-    espaco: Option<String>,
-    #[serde(default)]
     ordem: i32,
     #[serde(deserialize_with = "explicito")]
     grupo_leitura: Option<String>,
@@ -193,18 +221,15 @@ pub async fn criar_canal(
         return Err(Erro::NaoEncontrado);
     }
     validar(&c.nome, c.grupo_leitura.as_deref())?;
-    let espaco = c.espaco.unwrap_or_else(|| "humano".into());
-    if !["humano", "hermes"].contains(&espaco.as_str()) {
-        return Err(Erro::Invalido("espaço desconhecido"));
-    }
+    let espaco = espaco_de(&estado, c.categoria_id).await?;
+    sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
     let mut tx = estado.cfg.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO canais (categoria_id, nome, espaco, grupo_leitura, ordem, criado_por)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO canais (categoria_id, nome, grupo_leitura, ordem, criado_por)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(c.categoria_id)
     .bind(&c.nome)
-    .bind(espaco)
     .bind(&c.grupo_leitura)
     .bind(c.ordem)
     .bind(eu.sessao.usuario)
@@ -248,6 +273,15 @@ pub async fn alterar_canal(
         return Err(Erro::NaoEncontrado);
     }
     validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let de: i64 = sqlx::query_scalar("SELECT categoria_id FROM canais WHERE id = $1")
+        .bind(id)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
+    let espaco = espaco_de(&estado, c.categoria_id).await?;
+    if espaco_de(&estado, de).await? != espaco {
+        return Err(Erro::Invalido("canal não muda de espaço"));
+    }
+    sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
     let mut tx = estado.cfg.pool.begin().await?;
     sqlx::query(
         "UPDATE canais SET categoria_id = $2, nome = $3, ordem = $4, grupo_leitura = $5,
