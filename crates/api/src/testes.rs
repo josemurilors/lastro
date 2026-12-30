@@ -1849,6 +1849,21 @@ async fn espaco_ia_so_para_administradores() {
     let id = v["id"].as_i64().unwrap();
     let segredos = chefe.get("/segredos").await;
     assert_eq!(segredos["itens"][0]["grupo_leitura"], "equipe-admin");
+    // Senha nova numa edição segue a mesma regra, sem perguntar quem vê.
+    let corpo = json!({ "base_numero": 1, "titulo": "Rascunho da IA",
+        "conteudo": "PIN: ||Outro-da-ia-2026||" });
+    let rota = format!("/documentos/{id}/revisoes");
+    let (status, v, _) = chefe.pedir("POST", &rota, Some(corpo)).await;
+    assert_eq!(status, 201, "{v}");
+    let segredos = chefe.get("/segredos").await;
+    assert!(
+        segredos["itens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["grupo_leitura"] == "equipe-admin"),
+        "{segredos}"
+    );
 
     // Administrador vê a IA inteira, e nem por isso o canal restrito do Humano.
     let visto = chefe.get("/canais").await.to_string();

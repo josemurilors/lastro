@@ -23,7 +23,7 @@ fn explicito<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error
     Option::deserialize(d)
 }
 
-fn validar(nome: &str, grupo: Option<&str>) -> Result<(), Erro> {
+pub(crate) fn validar(nome: &str, grupo: Option<&str>) -> Result<(), Erro> {
     if nome.trim().is_empty() || nome.len() > 100 {
         return Err(Erro::Invalido("nome vazio ou longo demais"));
     }
@@ -119,6 +119,66 @@ pub struct Categoria {
     arquivada: bool,
 }
 
+/// Grava o grupo e o evento de auditoria na transação dada; quem chama já conferiu tudo.
+pub(crate) async fn inserir_categoria(
+    conexao: &mut PgConnection,
+    nome: &str,
+    ordem: i32,
+    grupo: Option<&str>,
+    autor: i64,
+    espaco: &str,
+) -> Result<i64, Erro> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO categorias (nome, ordem, grupo_leitura, criado_por, espaco)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(nome)
+    .bind(ordem)
+    .bind(grupo)
+    .bind(autor)
+    .bind(espaco)
+    .fetch_one(&mut *conexao)
+    .await
+    .map_err(repetido)?;
+    let detalhes = json!({ "nome": nome, "grupo_leitura": grupo, "espaco": espaco });
+    let objeto = format!("categoria:{id}");
+    auditar(conexao, autor, "categoria.criada", objeto, detalhes).await?;
+    Ok(id)
+}
+
+/// Como `inserir_categoria`, para um canal.
+pub(crate) async fn inserir_canal(
+    conexao: &mut PgConnection,
+    categoria: i64,
+    nome: &str,
+    grupo: Option<&str>,
+    ordem: i32,
+    autor: i64,
+) -> Result<i64, Erro> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO canais (categoria_id, nome, grupo_leitura, ordem, criado_por)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(categoria)
+    .bind(nome)
+    .bind(grupo)
+    .bind(ordem)
+    .bind(autor)
+    .fetch_one(&mut *conexao)
+    .await
+    .map_err(repetido)?;
+    let detalhes = json!({ "nome": nome, "grupo_leitura": grupo, "categoria": categoria });
+    auditar(
+        conexao,
+        autor,
+        "canal.criado",
+        format!("canal:{id}"),
+        detalhes,
+    )
+    .await?;
+    Ok(id)
+}
+
 pub async fn criar_categoria(
     State(estado): State<Arc<Estado>>,
     eu: Autenticado,
@@ -132,27 +192,9 @@ pub async fn criar_categoria(
     }
     sem_quem_ve(espaco, c.grupo_leitura.as_deref())?;
     let mut tx = estado.cfg.pool.begin().await?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO categorias (nome, ordem, grupo_leitura, criado_por, espaco)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
-    )
-    .bind(&c.nome)
-    .bind(c.ordem)
-    .bind(&c.grupo_leitura)
-    .bind(eu.sessao.usuario)
-    .bind(espaco)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(repetido)?;
-    let detalhes = json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura, "espaco": espaco });
-    auditar(
-        &mut tx,
-        eu.sessao.usuario,
-        "categoria.criada",
-        format!("categoria:{id}"),
-        detalhes,
-    )
-    .await?;
+    let autor = eu.sessao.usuario;
+    let grupo = c.grupo_leitura.as_deref();
+    let id = inserir_categoria(&mut tx, &c.nome, c.ordem, grupo, autor, espaco).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
@@ -224,28 +266,9 @@ pub async fn criar_canal(
     let espaco = espaco_de(&estado, c.categoria_id).await?;
     sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
     let mut tx = estado.cfg.pool.begin().await?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO canais (categoria_id, nome, grupo_leitura, ordem, criado_por)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
-    )
-    .bind(c.categoria_id)
-    .bind(&c.nome)
-    .bind(&c.grupo_leitura)
-    .bind(c.ordem)
-    .bind(eu.sessao.usuario)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(repetido)?;
-    let detalhes =
-        json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura, "categoria": c.categoria_id });
-    auditar(
-        &mut tx,
-        eu.sessao.usuario,
-        "canal.criado",
-        format!("canal:{id}"),
-        detalhes,
-    )
-    .await?;
+    let autor = eu.sessao.usuario;
+    let grupo = c.grupo_leitura.as_deref();
+    let id = inserir_canal(&mut tx, c.categoria_id, &c.nome, grupo, c.ordem, autor).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }

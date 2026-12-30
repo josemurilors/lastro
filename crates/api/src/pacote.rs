@@ -1,0 +1,752 @@
+//! `lastro pacote`: exporta e importa pastas de Markdown (docs/pacote.md). Grava pelas mesmas
+//! funções da API, com a conta local como autora. Nenhuma mensagem repete conteúdo de arquivo:
+//! só caminho e linha.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Read,
+    path::Path,
+};
+
+use lastro_core::{
+    ocultos,
+    pacote::{self as formato, Cabecalho},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::PgConnection;
+
+use crate::{
+    Falha, canais,
+    documentos::{self, Texto, tem_senha},
+    erro::Erro,
+    estado::{Config, Estado},
+    sessao,
+};
+
+const FORMATO: &str = "lastro-pacote/1";
+const TAMANHO: u64 = 256 * 1024;
+const ARQUIVOS: usize = 1000;
+
+#[derive(Serialize, Deserialize)]
+struct Manifesto {
+    formato: String,
+    nome: String,
+    grupo: String,
+    canais: Vec<Pasta>,
+    criado_em: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pasta {
+    pasta: String,
+    nome: String,
+}
+
+impl From<Erro> for Falha {
+    fn from(e: Erro) -> Self {
+        match e {
+            Erro::Invalido(m) => m.into(),
+            Erro::NaoAutenticado => "não há conta local ativa".into(),
+            Erro::Interno(d) => format!("erro interno: {d}").into(),
+            outro => format!("recusado: {outro:?}").into(),
+        }
+    }
+}
+
+pub async fn executar(cfg: Config, args: &[&str]) -> Result<(), Falha> {
+    let estado = Estado::novo(cfg);
+    match args {
+        ["exportar", grupo, pasta] => exportar(&estado, grupo, Path::new(pasta), false).await,
+        ["exportar", grupo, pasta, "--com-restritos"] => {
+            exportar(&estado, grupo, Path::new(pasta), true).await
+        }
+        ["importar", pasta, opcoes @ ..] => {
+            let (mut aplicar, mut quem_ve, mut resto) = (false, None, opcoes);
+            loop {
+                resto = match resto {
+                    [] => break,
+                    ["--aplicar", r @ ..] => {
+                        aplicar = true;
+                        r
+                    }
+                    ["--quem-ve", quem, r @ ..] => {
+                        quem_ve = Some(*quem);
+                        r
+                    }
+                    _ => return Err("opção desconhecida".into()),
+                };
+            }
+            importar(&estado, Path::new(pasta), aplicar, quem_ve).await
+        }
+        _ => Err("uso: lastro pacote exportar <grupo> <pasta> | importar <pasta>".into()),
+    }
+}
+
+/// `{{secret:id}}` vira o aviso com o rótulo: o valor e a referência ficam aqui.
+fn redigir(texto: &str, rotulos: &HashMap<String, String>) -> String {
+    let mut saida = String::new();
+    let mut resto = texto;
+    while let Some((antes, depois)) = resto.split_once("{{secret:") {
+        let Some((id, depois)) = depois.split_once("}}") else {
+            break;
+        };
+        let rotulo = rotulos.get(id).map_or("desconhecido", String::as_str);
+        let rotulo = rotulo.replace([']', '\r', '\n'], " ");
+        saida = saida + antes + "[senha no cofre: " + &rotulo + "]";
+        resto = depois;
+    }
+    saida + resto
+}
+
+async fn rotulos(estado: &Estado) -> Result<HashMap<String, String>, Falha> {
+    let linhas: Vec<(String, String)> = sqlx::query_as("SELECT id, rotulo FROM segredos")
+        .fetch_all(&estado.cfg.pool)
+        .await?;
+    Ok(linhas.into_iter().collect())
+}
+
+/// Por que o texto não pode atravessar, com a linha. O mesmo critério vale para sair e entrar.
+async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static str)>, Falha> {
+    let linha_de = |byte: usize| texto[..byte].matches('\n').count() + 1;
+    if let Some(i) = texto.find("{{secret:") {
+        return Ok(Some((linha_de(i), "referência a segredo do cofre")));
+    }
+    match ocultos::achar(texto) {
+        Ok(achados) => {
+            if let Some(o) = achados.first() {
+                return Ok(Some((linha_de(o.inicio), "senha entre || ||")));
+            }
+        }
+        Err(_) => {
+            let n = texto
+                .split('\n')
+                .position(|l| ocultos::achar(l).is_err())
+                .map_or(1, |i| i + 1);
+            return Ok(Some((n, "|| sem par")));
+        }
+    }
+    if let Some(&n) = formato::linhas_suspeitas(texto).first() {
+        return Ok(Some((n, "linha com cara de senha em claro")));
+    }
+    if !tem_senha(estado, texto).await? {
+        return Ok(None);
+    }
+    // A senha pode estar partida entre linhas: procura o menor começo do texto que já a contém.
+    let fins: Vec<usize> = texto
+        .match_indices('\n')
+        .map(|(i, _)| i)
+        .chain([texto.len()])
+        .collect();
+    let (mut a, mut b) = (0, fins.len() - 1);
+    while a < b {
+        let meio = (a + b) / 2;
+        if tem_senha(estado, &texto[..fins[meio]]).await? {
+            b = meio;
+        } else {
+            a = meio + 1;
+        }
+    }
+    Ok(Some((a + 1, "senha cadastrada")))
+}
+
+struct Documento {
+    id: i64,
+    tipo: String,
+    titulo: String,
+    conteudo: String,
+    numero: i32,
+}
+
+async fn exportar(
+    estado: &Estado,
+    grupo: &str,
+    destino: &Path,
+    com_restritos: bool,
+) -> Result<(), Falha> {
+    if fs::read_dir(destino)?.next().is_some() {
+        return Err("a pasta de destino precisa estar vazia".into());
+    }
+    let autor = sessao::autor_local(estado).await?;
+    let pool = &estado.cfg.pool;
+    let (categoria, nome_grupo, grupo_restrito): (i64, String, bool) = sqlx::query_as(
+        "SELECT id, nome, grupo_leitura IS NOT NULL FROM categorias
+         WHERE espaco = 'humano' AND arquivada_em IS NULL AND lower(nome) = lower($1)",
+    )
+    .bind(grupo)
+    .fetch_optional(pool)
+    .await?
+    .ok_or("grupo não encontrado no espaço Humano")?;
+    let todos: Vec<(i64, String, bool)> = sqlx::query_as(
+        "SELECT id, nome, grupo_leitura IS NOT NULL FROM canais
+         WHERE categoria_id = $1 AND arquivado_em IS NULL ORDER BY ordem, lower(nome)",
+    )
+    .bind(categoria)
+    .fetch_all(pool)
+    .await?;
+    let (mut canais, mut de_fora) = (Vec::new(), Vec::new());
+    for (id, nome, restrito) in todos {
+        if (restrito || grupo_restrito) && !com_restritos {
+            de_fora.push(nome);
+        } else {
+            canais.push((id, nome));
+        }
+    }
+    let ids: Vec<i64> = canais.iter().map(|c| c.0).collect();
+    let documentos: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
+        "SELECT d.id, d.canal_id, d.tipo, r.titulo, r.conteudo FROM documentos d
+         JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
+         WHERE d.canal_id = ANY($1) AND d.arquivado_em IS NULL ORDER BY d.id",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    // O nome do pacote e os caminhos de antes se repetem: é a identidade na próxima importação.
+    let do_grupo: Vec<i64> = documentos.iter().map(|d| d.0).collect();
+    let nome: Option<String> = sqlx::query_scalar(
+        "SELECT pacote FROM origens WHERE documento_id = ANY($1)
+         GROUP BY pacote ORDER BY count(*) DESC, pacote LIMIT 1",
+    )
+    .bind(&do_grupo)
+    .fetch_optional(pool)
+    .await?;
+    let nome = nome.unwrap_or_else(|| formato::slug(&nome_grupo));
+    let origens: Vec<(i64, String, Option<String>)> =
+        sqlx::query_as("SELECT documento_id, caminho, revisar_em FROM origens WHERE pacote = $1")
+            .bind(&nome)
+            .fetch_all(pool)
+            .await?;
+    let mut ocupados: HashSet<String> = origens.iter().map(|o| o.1.clone()).collect();
+    let origens: HashMap<i64, (String, Option<String>)> =
+        origens.into_iter().map(|o| (o.0, (o.1, o.2))).collect();
+
+    let rotulos = rotulos(estado).await?;
+    let (mut pastas, mut arquivos, mut problemas) = (Vec::new(), Vec::new(), Vec::new());
+    let mut nomes_de_pasta = HashSet::new();
+    for (canal, nome_canal) in &canais {
+        let base = formato::slug(nome_canal);
+        let mut pasta = base.clone();
+        let mut n = 1;
+        while !nomes_de_pasta.insert(pasta.clone()) {
+            n += 1;
+            pasta = format!("{base}-{n}");
+        }
+        for (posicao, d) in documentos.iter().filter(|d| d.1 == *canal).enumerate() {
+            let (id, _, tipo, titulo, conteudo) = d;
+            let antes = origens.get(id);
+            let caminho = match antes.filter(|o| o.0.split('/').next() == Some(&pasta)) {
+                Some(o) => o.0.clone(),
+                None => {
+                    let base = format!("{pasta}/{:03}-{}", posicao + 1, formato::slug(titulo));
+                    let mut caminho = format!("{base}.md");
+                    let mut n = 1;
+                    while !ocupados.insert(caminho.clone()) {
+                        n += 1;
+                        caminho = format!("{base}-{n}.md");
+                    }
+                    caminho
+                }
+            };
+            let texto = redigir(conteudo, &rotulos);
+            let cabecalho = Cabecalho {
+                titulo: titulo.trim().to_string(),
+                tipo: tipo.clone(),
+                revisar_em: antes.and_then(|o| o.1.clone()),
+            };
+            if let Some((linha, motivo)) = barrado(estado, &texto).await? {
+                problemas.push(format!("{caminho}, texto linha {linha}: {motivo}"));
+            } else if barrado(estado, titulo).await?.is_some() {
+                problemas.push(format!("documento {id}: senha no título"));
+            }
+            let hash = formato::resumo(&cabecalho.titulo, tipo, &texto);
+            let arquivo = formato::escrever(&cabecalho, &texto);
+            arquivos.push((*id, caminho, hash, cabecalho.revisar_em, arquivo));
+        }
+        pastas.push(Pasta {
+            pasta,
+            nome: nome_canal.clone(),
+        });
+    }
+    if !problemas.is_empty() {
+        return Err(format!(
+            "nada foi exportado; corrija no Lastro antes:\n{}",
+            problemas.join("\n")
+        )
+        .into());
+    }
+
+    let criado_em = sqlx::query_scalar("SELECT current_date::text")
+        .fetch_one(pool)
+        .await?;
+    let manifesto = Manifesto {
+        formato: FORMATO.into(),
+        nome: nome.clone(),
+        grupo: nome_grupo.clone(),
+        canais: pastas,
+        criado_em,
+    };
+    for p in &manifesto.canais {
+        fs::create_dir(destino.join(&p.pasta))?;
+    }
+    let mut tx = pool.begin().await?;
+    for (id, caminho, hash, revisar_em, arquivo) in &arquivos {
+        fs::write(destino.join(caminho), arquivo)?;
+        guardar_origem(&mut tx, &nome, caminho, *id, hash, revisar_em.as_deref()).await?;
+    }
+    fs::write(
+        destino.join("pacote.json"),
+        serde_json::to_string_pretty(&manifesto)? + "\n",
+    )?;
+    let detalhes =
+        json!({ "grupo": nome_grupo, "arquivos": arquivos.len(), "com_restritos": com_restritos });
+    auditar(&mut tx, autor, "pacote.exportado", &nome, detalhes).await?;
+    tx.commit().await?;
+
+    println!("exportadas: {} em {} canais", arquivos.len(), canais.len());
+    for c in de_fora {
+        println!("de fora (restrito, use --com-restritos): {c}");
+    }
+    if com_restritos {
+        println!("atenção: o pacote não leva permissões; restrinja de novo onde importar");
+    }
+    Ok(())
+}
+
+async fn guardar_origem(
+    conexao: &mut PgConnection,
+    pacote: &str,
+    caminho: &str,
+    documento: i64,
+    hash: &str,
+    revisar_em: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM origens WHERE pacote = $1 AND documento_id = $2 AND caminho <> $3")
+        .bind(pacote)
+        .bind(documento)
+        .bind(caminho)
+        .execute(&mut *conexao)
+        .await?;
+    sqlx::query(
+        "INSERT INTO origens (pacote, caminho, documento_id, hash, revisar_em) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (pacote, caminho) DO UPDATE
+         SET documento_id = excluded.documento_id, hash = excluded.hash, revisar_em = excluded.revisar_em",
+    )
+    .bind(pacote)
+    .bind(caminho)
+    .bind(documento)
+    .bind(hash)
+    .bind(revisar_em)
+    .execute(&mut *conexao)
+    .await?;
+    Ok(())
+}
+
+async fn auditar(
+    conexao: &mut PgConnection,
+    ator: i64,
+    acao: &str,
+    pacote: &str,
+    detalhes: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT auditar($1, $2, 'pacote:' || $3, $4)")
+        .bind(ator)
+        .bind(acao)
+        .bind(pacote)
+        .bind(detalhes)
+        .execute(conexao)
+        .await?;
+    Ok(())
+}
+
+/// Lê um arquivo comum dentro dos limites; `rel` é o que aparece na mensagem.
+fn ler_arquivo(caminho: &Path, rel: &str) -> Result<String, String> {
+    let m = fs::symlink_metadata(caminho).map_err(|_| format!("{rel}: não encontrado"))?;
+    if !m.is_file() {
+        return Err(format!("{rel}: link simbólico ou não é arquivo"));
+    }
+    let mut texto = Vec::new();
+    fs::File::open(caminho)
+        .and_then(|f| f.take(TAMANHO + 1).read_to_end(&mut texto))
+        .map_err(|_| format!("{rel}: não consegui ler"))?;
+    if texto.len() as u64 > TAMANHO {
+        return Err(format!("{rel}: passa de 256 KB"));
+    }
+    String::from_utf8(texto).map_err(|_| format!("{rel}: não é UTF-8"))
+}
+
+/// Uma informação do pacote já conferida.
+struct Entrada {
+    caminho: String,
+    canal: usize,
+    cabecalho: Cabecalho,
+    texto: String,
+}
+
+/// Manifesto, informações, avisos e o que impede importar.
+type Lido = (Manifesto, Vec<Entrada>, Vec<String>, Vec<String>);
+
+async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
+    let manifesto = ler_arquivo(&raiz.join("pacote.json"), "pacote.json")?;
+    let manifesto: Manifesto = serde_json::from_str(&manifesto)
+        .map_err(|e| format!("pacote.json inválido na linha {}", e.line()))?;
+    if manifesto.formato != FORMATO {
+        return Err(format!("pacote.json: formato precisa ser {FORMATO}").into());
+    }
+    if !formato::nome_valido(&manifesto.nome) {
+        return Err("pacote.json: nome só com minúsculas, números e hífen".into());
+    }
+    let nomes = [&manifesto.nome, &manifesto.grupo]
+        .into_iter()
+        .chain(manifesto.canais.iter().map(|c| &c.nome));
+    let (mut pastas, mut canais) = (HashSet::new(), HashSet::new());
+    for nome in nomes {
+        canais::validar(nome, None)?;
+        if tem_senha(estado, nome).await? {
+            return Err("pacote.json: há uma senha cadastrada num nome".into());
+        }
+    }
+    for c in &manifesto.canais {
+        if !formato::nome_valido(&c.pasta) {
+            return Err("pacote.json: pasta só com minúsculas, números e hífen".into());
+        }
+        if !pastas.insert(c.pasta.clone()) || !canais.insert(c.nome.to_lowercase()) {
+            return Err("pacote.json: canal repetido".into());
+        }
+    }
+
+    let (mut entradas, mut avisos, mut barradas) = (Vec::new(), Vec::new(), Vec::new());
+    for e in fs::read_dir(raiz)? {
+        let e = e?;
+        let nome = e.file_name().to_string_lossy().into_owned();
+        if nome.starts_with('.') || nome == "pacote.json" {
+            continue;
+        }
+        if e.file_type()?.is_symlink() {
+            return Err("há um link simbólico na raiz do pacote".into());
+        }
+        if !pastas.contains(&nome) {
+            avisos.push("há item na raiz fora do manifesto, ignorado".to_string());
+        }
+    }
+    for (canal, c) in manifesto.canais.iter().enumerate() {
+        let pasta = raiz.join(&c.pasta);
+        if !fs::symlink_metadata(&pasta).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{}: a pasta não existe ou é link simbólico", c.pasta).into());
+        }
+        let mut arquivos = Vec::new();
+        for e in fs::read_dir(&pasta)? {
+            let e = e?;
+            let nome = e.file_name().to_string_lossy().into_owned();
+            if nome.starts_with('.') {
+                continue;
+            }
+            if e.file_type()?.is_symlink() {
+                return Err(format!("{}: há um link simbólico", c.pasta).into());
+            }
+            match nome.strip_suffix(".md") {
+                Some(base) if formato::nome_valido(base) => arquivos.push(nome),
+                _ => avisos.push(format!(
+                    "{}: item que não é .md com nome válido, ignorado",
+                    c.pasta
+                )),
+            }
+        }
+        arquivos.sort();
+        for nome in arquivos {
+            if entradas.len() + barradas.len() >= ARQUIVOS {
+                return Err("mais de 1.000 arquivos no pacote".into());
+            }
+            let caminho = format!("{}/{nome}", c.pasta);
+            if tem_senha(estado, &caminho).await? {
+                return Err("há uma senha cadastrada num nome de arquivo".into());
+            }
+            let arquivo = ler_arquivo(&pasta.join(&nome), &caminho)?;
+            let (cabecalho, texto, desconhecidas) = match formato::ler(&arquivo) {
+                Ok(lido) => lido,
+                Err(m) => {
+                    barradas.push(format!("{caminho}: {m}"));
+                    continue;
+                }
+            };
+            for n in desconhecidas {
+                avisos.push(format!("{caminho}, linha {n}: chave desconhecida"));
+            }
+            // As linhas do cabeçalho contam na numeração que a mensagem mostra.
+            let antes = arquivo[..arquivo.len() - texto.len()].matches('\n').count();
+            let no_cabecalho = &arquivo[..arquivo.len() - texto.len()];
+            let achado = match barrado(estado, no_cabecalho).await? {
+                Some(a) => Some(a),
+                None => barrado(estado, texto)
+                    .await?
+                    .map(|(n, motivo)| (n + antes, motivo)),
+            };
+            let medidas = Texto {
+                titulo: cabecalho.titulo.clone(),
+                conteudo: texto.to_string(),
+                resumo: String::new(),
+            }
+            .medidas();
+            if let Some((linha, motivo)) = achado {
+                barradas.push(format!("{caminho}, linha {linha}: {motivo}"));
+            } else if medidas.is_err() {
+                barradas.push(format!("{caminho}: título longo demais"));
+            } else {
+                entradas.push(Entrada {
+                    caminho,
+                    canal,
+                    cabecalho,
+                    texto: texto.to_string(),
+                });
+            }
+        }
+    }
+    Ok((manifesto, entradas, avisos, barradas))
+}
+
+async fn importar(
+    estado: &Estado,
+    raiz: &Path,
+    aplicar: bool,
+    quem_ve: Option<&str>,
+) -> Result<(), Falha> {
+    let (manifesto, entradas, avisos, mut barradas) = ler_pacote(estado, raiz).await?;
+    let autor = sessao::autor_local(estado).await?;
+    let pool = &estado.cfg.pool;
+    // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('pacote:' || $1))")
+        .bind(&manifesto.nome)
+        .execute(&mut *tx)
+        .await?;
+
+    let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
+    let grupo: Option<(i64, Option<String>, bool)> = sqlx::query_as(
+        "SELECT id, grupo_leitura, arquivada_em IS NOT NULL FROM categorias
+         WHERE espaco = 'humano' AND lower(nome) = lower($1)",
+    )
+    .bind(&manifesto.grupo)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((_, atual, arquivado)) = &grupo {
+        if *arquivado {
+            return Err("o grupo do pacote está arquivado".into());
+        }
+        if quem_ve
+            .is_some_and(|q| q.map(str::to_lowercase) != atual.as_ref().map(|a| a.to_lowercase()))
+        {
+            return Err(
+                "o grupo já existe com outro \"quem vê\"; a importação não muda permissão".into(),
+            );
+        }
+    }
+
+    let rotulos = rotulos(estado).await?;
+    let mut novas = Vec::new();
+    let (mut atualizadas, mut so_origem) = (Vec::new(), Vec::new());
+    let (mut iguais, mut conflitos) = (0, Vec::new());
+    for e in &entradas {
+        let origem: Option<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT documento_id, hash, revisar_em FROM origens WHERE pacote = $1 AND caminho = $2",
+        )
+        .bind(&manifesto.nome)
+        .bind(&e.caminho)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((documento, hash_antes, revisar_antes)) = origem else {
+            novas.push(e);
+            continue;
+        };
+        let (tipo, titulo, conteudo, numero, arquivado): (String, String, String, i32, bool) =
+            sqlx::query_as(
+                "SELECT d.tipo, r.titulo, r.conteudo, d.revisao_atual, d.arquivado_em IS NOT NULL
+                 FROM documentos d
+                 JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
+                 WHERE d.id = $1 FOR UPDATE OF d",
+            )
+            .bind(documento)
+            .fetch_one(&mut *tx)
+            .await?;
+        let d = Documento {
+            id: documento,
+            tipo,
+            titulo,
+            conteudo,
+            numero,
+        };
+        let aqui = formato::resumo(&d.titulo, &d.tipo, &redigir(&d.conteudo, &rotulos));
+        let la = formato::resumo(&e.cabecalho.titulo, &e.cabecalho.tipo, &e.texto);
+        if arquivado {
+            conflitos.push(format!("{}: arquivada no Lastro", e.caminho));
+        } else if aqui == la {
+            iguais += 1;
+            if hash_antes != la || revisar_antes != e.cabecalho.revisar_em {
+                so_origem.push((e, d.id, la));
+            }
+        } else if aqui != hash_antes {
+            conflitos.push(format!("{}: editada no Lastro", e.caminho));
+        } else if d.conteudo.contains("{{secret:") {
+            // Gravar o texto do pacote apagaria a referência ao cofre.
+            conflitos.push(format!(
+                "{}: tem senha no cofre, edite pela tela",
+                e.caminho
+            ));
+        } else if d.tipo != e.cabecalho.tipo {
+            barradas.push(format!("{}: o tipo de uma informação não muda", e.caminho));
+        } else {
+            atualizadas.push((e, d, la));
+        }
+    }
+    let no_pacote: HashSet<&str> = entradas.iter().map(|e| e.caminho.as_str()).collect();
+    let conhecidas: Vec<String> =
+        sqlx::query_scalar("SELECT caminho FROM origens WHERE pacote = $1 ORDER BY caminho")
+            .bind(&manifesto.nome)
+            .fetch_all(&mut *tx)
+            .await?;
+    let sumiram: Vec<&String> = conhecidas
+        .iter()
+        .filter(|c| !no_pacote.contains(c.as_str()))
+        .collect();
+
+    println!(
+        "novas: {}; atualizadas: {}; iguais: {iguais}; em conflito: {}; barradas: {}",
+        novas.len(),
+        atualizadas.len(),
+        conflitos.len(),
+        barradas.len()
+    );
+    for e in &novas {
+        println!("nova: {}", e.caminho);
+    }
+    for (e, ..) in &atualizadas {
+        println!("atualizada: {}", e.caminho);
+    }
+    for c in &conflitos {
+        println!("conflito: {c}");
+    }
+    for c in sumiram {
+        println!("não está mais no pacote (fica como está): {c}");
+    }
+    for a in &avisos {
+        println!("aviso: {a}");
+    }
+    for b in &barradas {
+        println!("barrada: {b}");
+    }
+    if !barradas.is_empty() {
+        if aplicar {
+            sessao::auditar(
+                estado,
+                Some(autor),
+                "texto.barrado",
+                json!({ "pacote": manifesto.nome, "arquivos": barradas.len() }),
+            )
+            .await?;
+        }
+        return Err("nada foi gravado: há arquivo barrado".into());
+    }
+    if !aplicar {
+        println!("nada foi gravado; repita com --aplicar");
+        return Ok(());
+    }
+
+    let categoria = match grupo {
+        Some((id, ..)) => id,
+        None => {
+            let quem = quem_ve
+                .ok_or("grupo novo: diga quem vê com --quem-ve todos ou --quem-ve \"<grupo>\"")?;
+            canais::validar(&manifesto.grupo, quem)?;
+            canais::inserir_categoria(&mut tx, &manifesto.grupo, 0, quem, autor, "humano").await?
+        }
+    };
+    let mut mudou = !(novas.is_empty() && atualizadas.is_empty() && so_origem.is_empty());
+    let mut destinos = Vec::new();
+    for (ordem, c) in (0..).zip(&manifesto.canais) {
+        let existente: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT id, arquivado_em IS NOT NULL FROM canais WHERE categoria_id = $1 AND lower(nome) = lower($2)",
+        )
+        .bind(categoria)
+        .bind(&c.nome)
+        .fetch_optional(&mut *tx)
+        .await?;
+        // 0: canal arquivado sem informação nova; ninguém usa este destino.
+        destinos.push(match existente {
+            Some((id, false)) => id,
+            Some(_)
+                if !novas
+                    .iter()
+                    .any(|e| manifesto.canais[e.canal].pasta == c.pasta) =>
+            {
+                0
+            }
+            Some(_) => return Err(format!("{}: o canal está arquivado", c.pasta).into()),
+            None => {
+                mudou = true;
+                canais::inserir_canal(&mut tx, categoria, &c.nome, None, ordem, autor).await?
+            }
+        });
+    }
+    let resumo = format!("Importado do pacote {}", manifesto.nome);
+    let texto = |e: &Entrada| Texto {
+        titulo: e.cabecalho.titulo.clone(),
+        conteudo: e.texto.clone(),
+        resumo: resumo.clone(),
+    };
+    for e in &novas {
+        let id = documentos::inserir(
+            &mut tx,
+            destinos[e.canal],
+            &e.cabecalho.tipo,
+            autor,
+            &texto(e),
+        )
+        .await?;
+        let hash = formato::resumo(&e.cabecalho.titulo, &e.cabecalho.tipo, &e.texto);
+        guardar_origem(
+            &mut tx,
+            &manifesto.nome,
+            &e.caminho,
+            id,
+            &hash,
+            e.cabecalho.revisar_em.as_deref(),
+        )
+        .await?;
+    }
+    for (e, d, hash) in &atualizadas {
+        documentos::gravar(&mut tx, d.id, d.numero, autor, &texto(e), &d.conteudo, None).await?;
+        guardar_origem(
+            &mut tx,
+            &manifesto.nome,
+            &e.caminho,
+            d.id,
+            hash,
+            e.cabecalho.revisar_em.as_deref(),
+        )
+        .await?;
+    }
+    for (e, id, hash) in &so_origem {
+        guardar_origem(
+            &mut tx,
+            &manifesto.nome,
+            &e.caminho,
+            *id,
+            hash,
+            e.cabecalho.revisar_em.as_deref(),
+        )
+        .await?;
+    }
+    if mudou {
+        let detalhes = json!({ "grupo": manifesto.grupo, "novas": novas.len(), "atualizadas": atualizadas.len(), "conflitos": conflitos.len() });
+        auditar(
+            &mut tx,
+            autor,
+            "pacote.importado",
+            &manifesto.nome,
+            detalhes,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    println!("gravado");
+    Ok(())
+}

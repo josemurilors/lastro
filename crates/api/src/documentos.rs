@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use crate::{
-    acesso::Visao,
+    acesso::{Visao, grupo_dos_segredos_de},
     erro::{Consulta, Corpo, Erro, codigo},
     estado::Estado,
     segredos::{encontrada_em, novo_id},
@@ -41,6 +41,23 @@ fn no_limite(estado: &Estado, ator: i64, recusar: bool) -> bool {
     cheia
 }
 
+/// O texto contém uma senha cadastrada? Não audita nem conta tentativa: use `sanitizar` para o
+/// que vem de uma pessoa pela API.
+pub(crate) async fn tem_senha(estado: &Estado, texto: &str) -> Result<bool, Erro> {
+    let (chave, texto) = (estado.cfg.chave_hmac.clone(), texto.to_string());
+    let candidatas = tokio::task::spawn_blocking(move || sanitizador::candidatas(&chave, &texto))
+        .await
+        .map_err(|e| Erro::Interno(e.to_string()))?;
+    if candidatas.is_empty() {
+        return Ok(false);
+    }
+    let acha = sqlx::query_scalar("SELECT EXISTS (SELECT FROM segredos WHERE impressoes && $1)")
+        .bind(candidatas)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
+    Ok(acha)
+}
+
 /// 422 se algum campo contém uma senha cadastrada. Toda recusa é auditada, e quem acumula 5 em
 /// 15 minutos recebe 429, para o filtro não servir de oráculo de senhas.
 pub async fn sanitizar(
@@ -52,19 +69,7 @@ pub async fn sanitizar(
         return Err(Erro::MuitasTentativas);
     }
     for &(nome, texto) in campos {
-        let (chave, texto) = (estado.cfg.chave_hmac.clone(), texto.to_string());
-        let candidatas =
-            tokio::task::spawn_blocking(move || sanitizador::candidatas(&chave, &texto))
-                .await
-                .map_err(|e| Erro::Interno(e.to_string()))?;
-        if candidatas.is_empty() {
-            continue;
-        }
-        let acha: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT FROM segredos WHERE impressoes && $1)")
-                .bind(candidatas)
-                .fetch_one(&estado.cfg.pool)
-                .await?;
+        let acha = tem_senha(estado, texto).await?;
         if acha {
             // Conferir e contar numa trava só: palpites simultâneos não passam do limite.
             if no_limite(estado, ator, true) {
@@ -242,14 +247,14 @@ async fn relatar(
     Ok(itens)
 }
 
-struct Texto {
-    titulo: String,
-    conteudo: String,
-    resumo: String,
+pub(crate) struct Texto {
+    pub(crate) titulo: String,
+    pub(crate) conteudo: String,
+    pub(crate) resumo: String,
 }
 
 impl Texto {
-    async fn validar(&self, estado: &Estado, autor: i64) -> Result<(), Erro> {
+    pub(crate) fn medidas(&self) -> Result<(), Erro> {
         if self.titulo.trim().is_empty() || self.titulo.len() > 300 {
             return Err(Erro::Invalido("título vazio ou longo demais"));
         }
@@ -257,6 +262,11 @@ impl Texto {
         if self.conteudo.len() > 500_000 || self.resumo.len() > 1000 {
             return Err(Erro::Invalido("texto longo demais"));
         }
+        Ok(())
+    }
+
+    async fn validar(&self, estado: &Estado, autor: i64) -> Result<(), Erro> {
+        self.medidas()?;
         let campos = [
             ("titulo", &*self.titulo),
             ("conteudo", &*self.conteudo),
@@ -266,8 +276,28 @@ impl Texto {
     }
 }
 
+/// Cria o documento e a revisão 1 na transação dada. Quem chama já conferiu canal e texto.
+pub(crate) async fn inserir(
+    conexao: &mut PgConnection,
+    canal: i64,
+    tipo: &str,
+    autor: i64,
+    texto: &Texto,
+) -> Result<i64, sqlx::Error> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(canal)
+    .bind(tipo)
+    .bind(autor)
+    .fetch_one(&mut *conexao)
+    .await?;
+    gravar(conexao, id, 0, autor, texto, "", None).await?;
+    Ok(id)
+}
+
 /// Insere a revisão `base + 1` e refaz os links. `Err` com DT409 se a base ficou velha.
-async fn gravar(
+pub(crate) async fn gravar(
     conexao: &mut PgConnection,
     documento: i64,
     base: i32,
@@ -405,13 +435,7 @@ async fn nova_revisao(
     let mut grupo = String::new();
     if !novos.is_empty() {
         // Canal arquivado ainda aceita correção de texto; o grupo é o do canal, arquivado ou não.
-        let do_canal: Option<String> = sqlx::query_scalar(
-            "SELECT coalesce(c.grupo_leitura, g.grupo_leitura) FROM canais c
-             JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
-        )
-        .bind(canal)
-        .fetch_one(&estado.cfg.pool)
-        .await?;
+        let do_canal = grupo_dos_segredos_de(estado, canal).await?;
         grupo = grupo_dos_segredos(estado, sessao, do_canal, grupo_segredo).await?;
         guardar_no_cofre(estado, &novos).await?;
     }
@@ -478,16 +502,8 @@ pub async fn criar(
         guardar_no_cofre(&estado, &novos).await?;
     }
     let mut tx = estado.cfg.pool.begin().await?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES ($1, $2, $3) RETURNING id",
-    )
-    .bind(n.canal_id)
-    .bind(n.tipo)
-    .bind(autor)
-    .fetch_one(&mut *tx)
-    .await?;
     inserir_segredos(&estado, &mut tx, &novos, &grupo, n.canal_id, autor).await?;
-    gravar(&mut tx, id, 0, autor, &texto, "", None).await?;
+    let id = inserir(&mut tx, n.canal_id, &n.tipo, autor, &texto).await?;
     tx.commit().await?;
     let segredos = relatar(&estado, &visao, autor, &novos).await?;
     Ok((

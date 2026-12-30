@@ -395,17 +395,7 @@ pub async fn entrar_local(
     if !senha_certa || !c.login.eq_ignore_ascii_case(&conta.login) {
         return Err(falhou(&estado, &c.login).await?);
     }
-    let (id, ativo): (i64, bool) = sqlx::query_as(
-        "INSERT INTO usuarios (login, nome, tipo) VALUES ($1, $1, 'local')
-         ON CONFLICT (tipo) WHERE tipo = 'local' DO UPDATE SET login = excluded.login, nome = excluded.nome
-         RETURNING id, ativo",
-    )
-    .bind(&conta.login)
-    .fetch_one(&estado.cfg.pool)
-    .await?;
-    if !ativo {
-        return Err(Erro::NaoAutenticado);
-    }
+    let id = usuario_local(&estado, &conta.login).await?;
     acertou(&estado, chaves);
     auditar(&estado, Some(id), "sessao.local", json!({ "alerta": true })).await?;
     let login = conta.login.clone();
@@ -418,6 +408,26 @@ pub async fn entrar_local(
         None,
         Vec::new(),
     ))
+}
+
+/// Cria ou atualiza o usuário da conta local; desativada não entra.
+async fn usuario_local(estado: &Estado, login: &str) -> Result<i64, Erro> {
+    let (id, ativo): (i64, bool) = sqlx::query_as(
+        "INSERT INTO usuarios (login, nome, tipo) VALUES ($1, $1, 'local')
+         ON CONFLICT (tipo) WHERE tipo = 'local' DO UPDATE SET login = excluded.login, nome = excluded.nome
+         RETURNING id, ativo",
+    )
+    .bind(login)
+    .fetch_one(&estado.cfg.pool)
+    .await?;
+    ativo.then_some(id).ok_or(Erro::NaoAutenticado)
+}
+
+/// Id da conta local, autora do que a linha de comando grava. Só para quem já opera o servidor:
+/// não confere senha.
+pub(crate) async fn autor_local(estado: &Estado) -> Result<i64, Erro> {
+    let conta = estado.cfg.local.as_ref().ok_or(Erro::NaoAutenticado)?;
+    usuario_local(estado, &conta.login).await
 }
 
 pub async fn quem_sou(State(estado): State<Arc<Estado>>, eu: Autenticado) -> Json<Value> {

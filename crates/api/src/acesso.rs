@@ -65,23 +65,36 @@ impl Visao {
         estado: &Estado,
         id: i64,
     ) -> Result<Option<String>, Erro> {
-        let cfg = &estado.cfg;
-        let da_ia =
-            (cfg.diretorio.is_some() && !cfg.grupo_admin.is_empty()).then_some(&cfg.grupo_admin);
-        let linha: Option<(bool, Option<String>)> = sqlx::query_as(
-            "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL,
-                    CASE g.espaco WHEN 'ia' THEN $3 ELSE coalesce(c.grupo_leitura, g.grupo_leitura) END
+        let linha: Option<bool> = sqlx::query_scalar(
+            "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL
              FROM canais c JOIN categorias g ON g.id = c.categoria_id
              WHERE c.id = $1 AND c.id = ANY($2)",
         )
         .bind(id)
         .bind(&self.canais)
-        .bind(da_ia)
         .fetch_optional(&estado.cfg.pool)
         .await?;
         match linha.ok_or(Erro::NaoEncontrado)? {
-            (true, _) => Err(Erro::Invalido("canal arquivado")),
-            (false, grupo) => Ok(grupo),
+            true => Err(Erro::Invalido("canal arquivado")),
+            false => grupo_dos_segredos_de(estado, id).await,
         }
     }
+}
+
+/// Grupo que vale para uma senha nascida no canal: o dele ou o do grupo de canais; no espaço IA
+/// com diretório, o de administradores. `None`: canal aberto, a pessoa escolhe. Não confere se
+/// quem pede enxerga o canal.
+pub async fn grupo_dos_segredos_de(estado: &Estado, canal: i64) -> Result<Option<String>, Erro> {
+    let cfg = &estado.cfg;
+    let da_ia =
+        (cfg.diretorio.is_some() && !cfg.grupo_admin.is_empty()).then_some(&cfg.grupo_admin);
+    let grupo = sqlx::query_scalar(
+        "SELECT CASE g.espaco WHEN 'ia' THEN $2 ELSE coalesce(c.grupo_leitura, g.grupo_leitura) END
+         FROM canais c JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
+    )
+    .bind(canal)
+    .bind(da_ia)
+    .fetch_one(&cfg.pool)
+    .await?;
+    Ok(grupo)
 }

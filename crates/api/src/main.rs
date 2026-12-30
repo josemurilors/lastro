@@ -1,5 +1,6 @@
 //! `lastro servir` sobe o HTTP; `migrar` aplica as migrations como `lastro_dono`;
-//! `conta-local <login>` imprime o conteúdo do arquivo `segredos/conta_local`.
+//! `conta-local <login>` imprime o conteúdo do arquivo `segredos/conta_local`;
+//! `pacote` exporta e importa pastas de Markdown (ver `infra/pacote.sh`).
 
 mod acesso;
 mod canais;
@@ -8,6 +9,7 @@ mod documentos;
 mod erro;
 mod estado;
 mod ldap;
+mod pacote;
 mod segredos;
 mod sessao;
 mod sincronia;
@@ -248,7 +250,8 @@ async fn main() -> Result<(), Falha> {
         ["servir"] => servir().await?,
         ["migrar"] => migrar().await?,
         ["conta-local", login] => gerar_conta_local(login)?,
-        _ => return Err("uso: lastro servir | migrar | conta-local <login>".into()),
+        ["pacote", ref resto @ ..] => pacote::executar(configurar()?, resto).await?,
+        _ => return Err("uso: lastro servir | migrar | conta-local <login> | pacote …".into()),
     }
     Ok(())
 }
