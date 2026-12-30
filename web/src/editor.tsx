@@ -23,6 +23,8 @@ export function rascunhoDe(titulo: string, conteudo: string, base: number): Rasc
   return { titulo, blocos, resumo: '', base, grupo: '', original: assinatura(titulo, blocos, ''), cauda: /\n*$/.exec(conteudo)![0] }
 }
 
+// Só a quebra final não é diferença que interesse a quem resolve o conflito.
+const semQuebraFinal = (t: string) => t.replace(/\n+$/, '')
 const mascarar = (t: string) => t.replace(/\|\|[^\n]*?\|\|/g, '||••••||')
 
 /** Mostra, antes de enviar, o que o servidor vai tirar do texto e guardar no cofre. */
@@ -182,7 +184,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
             Compare: <b>−</b> só na versão atual, <b>+</b> só no seu texto.
             {conflito.titulo !== r.titulo && <> O título atual é “{conflito.titulo}”.</>}
           </Aviso>
-          <Diff blocos={comparar(conflito.conteudo, mascarar(conteudo))} />
+          <Diff blocos={comparar(semQuebraFinal(conflito.conteudo), semQuebraFinal(mascarar(conteudo)))} />
           <div className="acoes">
             <button type="button" onClick={() => (guardar({ ...r, base: conflito.numero }), setFalha(undefined))}>
               Continuar sobre a versão atual
@@ -307,7 +309,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
           {explicar(falha)} {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
         </Aviso>
       )}
-      <div className="acoes">
+      <div className="acoes envio">
         <button className="principal" disabled={enviando || !!conflito}>{id ? 'Salvar' : 'Enviar'}</button>
         <button
           type="button"

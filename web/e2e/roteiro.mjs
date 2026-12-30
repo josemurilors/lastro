@@ -73,6 +73,49 @@ async function capturar(p, tela) {
   await p.setViewportSize({ width: 1440, height: 900 })
 }
 
+/** Contraste WCAG entre texto e fundo de um elemento. O axe não mede controle desativado. */
+function contraste(alvo) {
+  return alvo.evaluate(async (e) => {
+    await Promise.all(e.getAnimations().map((a) => a.finished))
+    const tela = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    const luz = (cor) => {
+      tela.fillStyle = cor
+      tela.fillRect(0, 0, 1, 1)
+      const [r, g, b] = [...tela.getImageData(0, 0, 1, 1).data].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const estilo = getComputedStyle(e)
+    const [a, b] = [luz(estilo.color), luz(estilo.backgroundColor)].sort((x, y) => y - x)
+    return ((a + 0.05) / (b + 0.05)) * Number(estilo.opacity)
+  })
+}
+
+/** Enviar e Cancelar na tela, e nenhum campo focado por Tab fica por baixo deles. */
+async function envioSempreVisivel(p, form) {
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await p.setViewportSize({ width, height })
+    for (const nome of ['Enviar', 'Cancelar']) {
+      const caixa = await botao(form, nome).boundingBox()
+      assert.ok(caixa.y >= 0 && caixa.y + caixa.height <= height, `${nome} fora da tela em ${width}`)
+    }
+    await campo(form, 'Título').focus()
+    for (const sentido of ['Tab', 'Shift+Tab']) {
+      for (let i = 0; i < 24; i++) {
+        await p.keyboard.press(sentido)
+        const coberto = await p.evaluate(() => {
+          const e = document.activeElement
+          if (!e?.closest('.editor') || e.closest('.envio')) return null
+          const c = e.getBoundingClientRect()
+          const linha = e.closest('.editor').querySelector('.envio').getBoundingClientRect()
+          return c.bottom > linha.top + 1 && c.top < linha.bottom ? (e.getAttribute('aria-label') ?? e.textContent) : null
+        })
+        assert.equal(coberto, null, `campo com foco coberto em ${width}: ${coberto}`)
+      }
+    }
+  }
+  await p.setViewportSize({ width: 1440, height: 900 })
+}
+
 /** Responde à próxima confirmação do navegador e devolve o texto dela. */
 function confirmacao(p, aceitar = true) {
   return new Promise((resolve) =>
@@ -156,6 +199,7 @@ async function completo(p) {
   assert.equal(await campo(form, 'Código do bloco 4').inputValue(), 'ping 10.0.0.1')
   await botao(form, 'Remover bloco 1').click()
   await botao(form, 'Desfazer').click()
+  await envioSempreVisivel(p, form)
   await capturar(p, 'canal-editor')
   await botao(form, 'Enviar').click()
   const nova = info(p, 'Acesso ao roteador novo')
@@ -245,6 +289,12 @@ async function completo(p) {
   await botao(editor(outra), 'Salvar').click()
   await visivel(outra.getByRole('region', { name: 'Conflito' }))
   assert.equal(await campo(editor(outra), 'Texto do bloco 1').inputValue(), 'Texto da segunda sessão.')
+  const desativado = botao(editor(outra), 'Salvar')
+  assert.ok(await desativado.isDisabled())
+  const razao = await contraste(desativado)
+  assert.ok(razao >= 4.5, `botão desativado com contraste ${razao.toFixed(2)}`)
+  const mudadas = await outra.getByRole('region', { name: 'Conflito' }).locator('.linha.entrou, .linha.saiu').allInnerTexts()
+  assert.deepEqual(mudadas.map((l) => l.replace(/^[+−]\s*/, '').trim()), ['Texto da primeira sessão.', 'Texto da segunda sessão.'])
   await capturar(outra, 'conflito')
   await botao(outra, 'Continuar sobre a versão atual').click()
   await botao(editor(outra), 'Salvar').click()
