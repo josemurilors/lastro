@@ -48,10 +48,22 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Documentos com autoria, diff por linha e palavra, restauração e links `[[assim]]`.
 - Cofre de senhas no OpenBao; o banco guarda só rótulo e impressões.
 - Auditoria encadeada por hash.
+- Grupo ou canal restrito a um grupo do AD, que quem está fora não vê.
+- Cópia de segurança diária cifrada, com restauração.
+- Troca de senha da conta local pelo painel.
+- Aviso quando o servidor demora, sem perder o texto.
 
 **Não faz:** terminal remoto, chamada a modelos de IA, sincronização entre instalações.
 
-**Planejado:** memória para IAs sobre os mesmos documentos. É só uma [especificação](docs/memoria.md), ainda sem código.
+**O que vem a seguir.** Nada desta lista está pronto para uso:
+
+| Item | Especificação | Estado |
+| --- | --- | --- |
+| Espaços Humano e IA | [docs/espacos.md](docs/espacos.md) | em andamento |
+| Importar e exportar em Markdown | [docs/pacote.md](docs/pacote.md) | especificado |
+| Permissões com contas e equipes locais e AD como complemento | [docs/permissoes.md](docs/permissoes.md) | especificado |
+| Identidade própria para cada IA | [docs/espacos.md](docs/espacos.md) | especificado |
+| Memória para IAs | [docs/memoria.md](docs/memoria.md) | especificado; em medição num protótipo fora deste repositório |
 
 ## 2. Perfis de instalação
 
@@ -104,7 +116,7 @@ web/          front (src, testes de unidade em testes/, roteiro do navegador em 
 migrations/   esquema e regras do banco
 infra/        preparação, conta local, cofre, cópia, papéis do Postgres
 testes/       banco, cofre, API, telas, cópia e roteiro curl
-docs/         especificações
+docs/         especificações, inclusive do que ainda não existe
 ```
 
 ## 5. Regras garantidas
@@ -176,6 +188,7 @@ Detalhes e códigos de erro: [especificação](docs/especificacao-fase-1.md).
 
 ## 7. Segurança e limites
 
+- **Uma conta local só.** Hoje a API aceita uma única conta local, e ela vê tudo; várias contas locais dependem da entrega de permissões.
 - **Quem invade a API lê o cofre.** É um risco aceito do desenho.
 - **Chave do cofre:** sem `segredos/chave_unseal` os dados são perdidos; guarde uma cópia fora da máquina. A chave de recuperação não a substitui, mas permite gerar um token root novo (`infra/iniciar-cofre.sh` faz isso quando falta uma credencial).
 - **Filtro de senhas:** não protege senha com menos de 8 caracteres, com menos de 4 entre a primeira e a última letra ou número, ou com mais de 8 pedaços; o cadastro avisa (`protegida: false`) e não procura no histórico. Não decodifica entidades HTML nem escapes de Markdown.
