@@ -19,7 +19,7 @@ export function Cadeado() {
 }
 
 export function AvisoDeSenha({ r }: { r: Salvo }) {
-  const achadas = r.segredos.reduce((n, s) => n + s.encontrada_em.length + s.encontrada_em_outros, 0)
+  const achadas = r.segredos.reduce((n, s) => n + s.encontrada_em.length, 0)
   const fracas = r.segredos.filter((s) => !s.protegida).length
   if (!achadas && !fracas) return null
   return (
@@ -112,7 +112,7 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
         <h1>
           {canal.restrito && <Cadeado />} {canal.nome}
         </h1>
-        <span className="discreto">{grupo.nome} · {grupo.espaco === 'ia' ? 'só administradores' : quemVe(reqs)}</span>
+        <span className="discreto">{grupo.nome} · {grupo.espaco === 'ia' ? 'só quem cuida do espaço IA' : quemVe(reqs)}</span>
         {admin}
         <label htmlFor="no-canal" className="so-leitor">Buscar no canal</label>
         <input id="no-canal" type="search" placeholder="Buscar no canal" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -214,7 +214,7 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
             <Caixa
               canalId={id}
               nome={canal.nome}
-              semPerguntar={canal.restrito || (grupo.espaco === 'ia' && ad)}
+              semPerguntar={grupo.espaco === 'ia' && ad}
               blocos={(texto) => {
                 if (texto.trim() && !rascunhos.has(`novo:${id}`)) {
                   const { titulo, conteudo } = tituloDe(texto)
@@ -269,7 +269,7 @@ function Caixa({ canalId, nome, semPerguntar, blocos, editarUltima, enviada }: {
   const texto = useSyncExternalStore(assinarCaixas, () => caixas.get(canalId) ?? '')
   const enviando = useSyncExternalStore(assinarCaixas, () => emEnvio.has(canalId))
   const falha = useSyncExternalStore(assinarCaixas, () => falhas.get(canalId))
-  const [grupo, setGrupo] = useState('')
+  const [grupo, setGrupo] = useState<number | string>('')
   const [avisar, setAvisar] = useState(false)
   const [ignoradas, setIgnoradas] = useState<string[]>([])
   const escrever = (t: string) => {

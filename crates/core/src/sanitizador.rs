@@ -38,6 +38,19 @@ fn hmac(chave: &[u8], trecho: &str) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
+/// HMAC em hexadecimal, para um código que ninguém de fora possa calcular nem adivinhar.
+pub fn assinar(chave: &[u8], texto: &str) -> String {
+    // Subchave própria, e o texto como veio: nada aqui se confunde com uma impressão de senha.
+    let mut mac = Hmac::<Sha256>::new_from_slice(&hmac(chave, "lastro-previa"))
+        .expect("HMAC aceita chave de qualquer tamanho");
+    mac.update(texto.as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// O que se procura de uma senha, ou `None` se o filtro não consegue protegê-la.
 fn alvo(senha: &str) -> Option<&str> {
     let aparada = senha.trim_matches(|c: char| !c.is_alphanumeric());

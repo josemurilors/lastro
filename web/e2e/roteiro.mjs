@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import AxeBuilder from '@axe-core/playwright'
 import { chromium } from 'playwright'
+import { readFileSync } from 'node:fs'
 
 const { URL: BASE, LOGIN, SENHA, NOVA_SENHA, CAPTURAS } = process.env
 const SEGREDO = 'Cabo-Azul-7719'
@@ -120,6 +121,23 @@ async function envioSempreVisivel(p, form) {
 }
 
 /** Responde à próxima confirmação do navegador e devolve o texto dela. */
+async function confirmarSenha(p) {
+  const confirmar = p.getByRole('dialog', { name: 'Confirme sua senha' })
+  await confirmar.getByLabel('Senha', { exact: true }).fill(SENHA)
+  await botao(confirmar, 'Confirmar').click()
+  await confirmar.waitFor({ state: 'detached' })
+}
+
+/** O diálogo "Quem ganha e quem perde": devolve o texto dele e confirma, ou volta. */
+async function confirmarPrevia(p, aceitar = true) {
+  const previa = p.getByRole('dialog', { name: 'Quem ganha e quem perde' })
+  await previa.waitFor()
+  const texto = await previa.innerText()
+  await botao(previa, aceitar ? 'Confirmar e salvar' : 'Voltar').click()
+  await previa.waitFor({ state: 'detached' })
+  return texto
+}
+
 function confirmacao(p, aceitar = true) {
   return new Promise((resolve) =>
     p.once('dialog', async (d) => {
@@ -148,7 +166,7 @@ async function semCofre(p) {
   await capturar(p, 'canal-vazio')
   await campo(p, 'Escrever em #geral').fill('Roteador da recepção ||Sem-Cofre-123||')
   await visivel(p.getByText('Ao enviar, vai para o cofre'))
-  await campo(p, 'Quem pode ver a senha (grupo do AD)').fill('lastro-redes')
+  await p.getByRole('combobox', { name: 'Quem pode ver a senha (equipe)' }).selectOption({ label: 'lastro-redes' })
   await campo(p, 'Escrever em #geral').press('Enter')
   await visivel(p.getByText('cofre indisponível'))
   assert.equal(await campo(p, 'Escrever em #geral').inputValue(), 'Roteador da recepção ||Sem-Cofre-123||')
@@ -173,9 +191,16 @@ async function completo(p) {
   await botao(p, 'Salvar').click()
   await botao(p, 'Novo canal em Obras').click()
   await campo(p, 'Nome').fill('orçamentos')
-  await campo(p, 'Quem vê (grupo do AD)').fill('lastro-direcao')
   await capturar(p, 'admin-canal')
   await botao(p, 'Salvar').click()
+  await irAoCanal(p, 'orçamentos')
+  await botao(p, 'Quem acessa').click()
+  const acesso = p.getByRole('dialog', { name: 'Quem acessa #orçamentos' })
+  await acesso.getByRole('radio', { name: 'Só quem eu escolher' }).check()
+  await acesso.getByLabel('Dar acesso a').selectOption({ label: 'Equipe lastro-direcao' })
+  await botao(acesso, 'Salvar').click()
+  await confirmarSenha(p)
+  await confirmarPrevia(p)
   await visivel(lateral(p).getByRole('link', { name: 'restrito orçamentos' }))
   passo('criar grupo, canal aberto e canal restrito')
 
@@ -201,7 +226,7 @@ async function completo(p) {
   await form.getByLabel('Valor da senha do bloco 3').fill(SEGREDO)
   await botao(form, '+ Código').click()
   await campo(form, 'Código do bloco 4').fill('ping 10.0.0.1')
-  await campo(form, 'Quem pode ver a senha (grupo do AD)').fill('lastro-redes')
+  await form.getByRole('combobox', { name: 'Quem pode ver a senha (equipe)' }).selectOption({ label: 'lastro-redes' })
   // Esc guarda o que foi escrito; o + volta para o mesmo lugar.
   await campo(form, 'Título').press('Escape')
   await botao(p, 'Nova informação em blocos').click()
@@ -222,7 +247,7 @@ async function completo(p) {
   await caixa.press('Control+V')
   await visivel(form.getByLabel('Valor da senha do bloco 2'))
   await campo(form, 'Título').fill('Ficha do nobreak')
-  await campo(form, 'Quem pode ver a senha (grupo do AD)').fill('lastro-redes')
+  await form.getByRole('combobox', { name: 'Quem pode ver a senha (equipe)' }).selectOption({ label: 'lastro-redes' })
   await botao(form, 'Enviar').click()
   await visivel(botao(info(p, 'Ficha do nobreak'), 'Mostrar Senha · Ficha do nobreak'))
   passo('colar ficha abre os blocos já separados')
@@ -239,10 +264,12 @@ async function completo(p) {
   await caixa.fill('')
   passo('aviso do que vai para o cofre, senha em claro e senha barrada')
 
+  // A confirmação feita ao restringir o canal ainda vale: entrar de novo para vê-la pedida aqui.
+  await botao(p, 'Sair').click()
+  await entrar(p)
+  await irAoCanal(p, 'reforma')
   await botao(nova, 'Mostrar Senha · Acesso ao roteador novo').click()
-  const confirmar = p.getByRole('dialog', { name: 'Confirme sua senha' })
-  await confirmar.getByLabel('Senha', { exact: true }).fill(SENHA)
-  await botao(confirmar, 'Confirmar').click()
+  await confirmarSenha(p)
   await visivel(nova.getByText(SEGREDO))
   await botao(nova, 'Esconder Senha · Acesso ao roteador novo').click()
   await botao(nova, 'Copiar Senha · Acesso ao roteador novo').click()
@@ -319,19 +346,21 @@ async function completo(p) {
   await html.getByText('clique').last().click()
   passo('HTML e javascript: não executam')
 
-  await botao(p, 'Editar canal').click()
-  await campo(p, 'Nome').fill('reforma')
-  await campo(p, 'Quem vê (grupo do AD)').fill('lastro-redes')
-  await botao(p.getByRole('dialog'), 'Salvar').click()
+  const restricao = p.getByRole('dialog', { name: 'Quem acessa #reforma' })
+  await botao(p, 'Quem acessa').click()
+  await restricao.getByRole('radio', { name: 'Só quem eu escolher' }).check()
+  await restricao.getByLabel('Dar acesso a').selectOption({ label: 'Equipe lastro-redes' })
+  await botao(restricao, 'Salvar').click()
+  // A senha foi confirmada há pouco: vem direto a prévia.
+  await confirmarPrevia(p)
   await visivel(lateral(p).getByRole('link', { name: 'restrito reforma' }))
-  await botao(p, 'Editar canal').click()
-  await campo(p, 'Quem vê (grupo do AD)').fill('')
-  const pergunta = confirmacao(p, false)
-  await botao(p.getByRole('dialog'), 'Salvar').click()
-  assert.match(await pergunta, /4 informações passam a ser vistas por todos que entram|5 informações passam/)
-  await botao(p.getByRole('dialog'), 'Cancelar').click()
+  await botao(p, 'Quem acessa').click()
+  await restricao.getByRole('radio', { name: /Os mesmos do grupo/ }).check()
+  await botao(restricao, 'Salvar').click()
+  assert.match(await confirmarPrevia(p, false), /Ganham/)
+  await botao(restricao, 'Cancelar').click()
   await visivel(lateral(p).getByRole('link', { name: 'restrito reforma' }))
-  passo('abrir canal restrito pede confirmação com a contagem')
+  passo('restringir e reabrir canal mostram quem ganha e quem perde')
 
   await p.keyboard.press('Control+k')
   await campo(p, 'Nome do canal').fill('switch')
@@ -374,22 +403,151 @@ async function completo(p) {
   passo('endereços diretos, segredos, pessoas e sair')
 }
 
+/** Avança com Tab até o controle com este nome. */
+async function ateComTab(p, nome) {
+  for (let i = 0; i < 200; i++) {
+    const atual = await p.evaluate(() => {
+      const e = document.activeElement
+      return e?.getAttribute('aria-label') || e?.labels?.[0]?.textContent || e?.textContent?.trim()
+    })
+    if (atual === nome) return
+    await p.keyboard.press('Tab')
+  }
+  throw new Error(`Tab não chegou em ${nome}`)
+}
+
+/** O caminho de quem nunca viu o sistema, só por teclado: criar um colega e dar acesso a um canal. */
+async function gente(p) {
+  const tecla = (t) => p.keyboard.press(t)
+  const digitar = (t) => p.keyboard.type(t)
+  const ate = (nome) => ateComTab(p, nome)
+  const dialogo = (name) => p.getByRole('dialog', { name })
+  const senhaPorTeclado = async () => {
+    const d = dialogo('Confirme sua senha')
+    await d.waitFor()
+    await digitar(SENHA)
+    await tecla('Enter')
+    await d.waitFor({ state: 'detached' })
+  }
+
+  await p.goto('/')
+  await campo(p, 'Usuário').waitFor()
+  await digitar(LOGIN)
+  await tecla('Tab')
+  await digitar(SENHA)
+  await tecla('Enter')
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await ate('Pessoas')
+  await tecla('Enter')
+  await visivel(p.getByRole('heading', { level: 1, name: 'Pessoas' }))
+  await capturar(p, 'pessoas')
+  await ate('Criar conta')
+  await tecla('Enter')
+  await dialogo('Criar conta').waitFor()
+  await digitar('Colega Novo')
+  await tecla('Tab')
+  await digitar('colega')
+  await capturar(p, 'criar-conta')
+  await tecla('Enter')
+  await senhaPorTeclado()
+  const inicial = dialogo('Senha inicial').getByText(/^[0-9a-f]{24}$/)
+  await inicial.waitFor()
+  const recebida = (await inicial.innerText()).trim()
+  await capturar(p, 'senha-inicial')
+  await tecla('Escape')
+  await visivel(p.getByRole('listitem').filter({ hasText: 'Colega Novo' }))
+
+  // O canal é de um grupo restrito: o diálogo do canal leva ao grupo.
+  await tecla('Control+k')
+  await dialogo('Ir para o canal').waitFor()
+  await digitar('servidores')
+  await tecla('Enter')
+  await visivel(p.getByRole('heading', { level: 1, name: 'servidores' }))
+  await ate('Quem acessa')
+  await tecla('Enter')
+  const doCanal = dialogo('Quem acessa #servidores')
+  await doCanal.waitFor()
+  await capturar(p, 'acesso-do-canal')
+  await ate('Quem acessa o grupo Sistemas')
+  await tecla('Enter')
+  const doGrupo = dialogo('Quem acessa o grupo Sistemas')
+  await doGrupo.waitFor()
+  await ate('Dar acesso a')
+  await digitar('Colega')
+  await visivel(doGrupo.getByRole('listitem').filter({ hasText: 'Colega Novo' }))
+  await capturar(p, 'acesso-do-grupo')
+  await ate('Salvar')
+  await tecla('Enter')
+  const previa = dialogo('Quem ganha e quem perde')
+  // A confirmação de senha ainda vale do passo anterior.
+  await previa.waitFor()
+  assert.match(await previa.innerText(), /Colega Novo: .*#servidores/)
+  await capturar(p, 'previa')
+  await tecla('Enter')
+  await previa.waitFor({ state: 'detached' })
+  await doGrupo.waitFor({ state: 'detached' })
+  passo('só teclado: criar um colega e dar acesso a um canal de grupo restrito')
+
+  // O colega entra, é obrigado a trocar a senha e vê o canal.
+  const c = await sessao()
+  await c.goto('/')
+  await campo(c, 'Usuário').fill('colega')
+  await c.getByLabel('Senha', { exact: true }).fill(recebida)
+  await botao(c, 'Entrar').click()
+  await visivel(c.getByRole('heading', { name: 'Escolha sua senha' }))
+  await capturar(c, 'primeira-senha')
+  const senhas = c.locator('input[type=password]')
+  await senhas.first().fill(recebida)
+  for (let i = 1; i < (await senhas.count()); i++) await senhas.nth(i).fill(NOVA_SENHA)
+  await botao(c, 'Trocar senha').click()
+  await visivel(c.getByRole('heading', { level: 1, name: 'geral' }))
+  await irAoCanal(c, 'servidores')
+  assert.equal(await botao(c, 'Quem acessa').count(), 0, 'quem só escreve não muda o acesso')
+  await c.context().close()
+  passo('o colega troca a senha recebida e vê o canal')
+
+  await p.getByRole('navigation', { name: 'Canais e seções' }).getByRole('link', { name: 'Pessoas' }).click()
+  const abas = p.getByRole('navigation', { name: 'Pessoas e acesso' })
+  await abas.getByRole('link', { name: 'Equipes' }).click()
+  await visivel(p.getByRole('listitem').filter({ hasText: 'lastro-redes' }))
+  await capturar(p, 'equipes')
+  await botao(p, 'Criar equipe').click()
+  await campo(dialogo('Criar equipe'), 'Nome da equipe').fill('Temporária')
+  await botao(dialogo('Criar equipe'), 'Criar equipe').click()
+  await dialogo('Criar equipe').waitFor({ state: 'detached' })
+  await botao(p, 'Editar a equipe Temporária').click()
+  const editar = dialogo('Equipe Temporária')
+  await campo(editar, 'Nome').fill('Plantão noturno')
+  await editar.getByRole('group', { name: 'Na equipe' }).getByRole('checkbox', { name: /Colega Novo/ }).check()
+  await capturar(p, 'editar-equipe')
+  await editar.getByRole('group', { name: 'Quem responde pela equipe' }).getByRole('checkbox', { name: /Colega Novo/ }).check()
+  await botao(editar, 'Salvar').click()
+  await editar.waitFor({ state: 'detached' })
+  await botao(p, 'Editar a equipe Plantão noturno').click()
+  await botao(dialogo('Equipe Plantão noturno'), 'Apagar equipe').click()
+  await botao(dialogo('Equipe Plantão noturno'), 'Sim, apagar').click()
+  await dialogo('Equipe Plantão noturno').waitFor({ state: 'detached' })
+  assert.equal(await p.getByRole('listitem').filter({ hasText: 'Plantão noturno' }).count(), 0)
+  passo('equipes: criar, renomear e apagar')
+
+  await abas.getByRole('link', { name: 'O que podem fazer' }).click()
+  await visivel(p.getByRole('listitem').filter({ hasText: 'Administrador' }))
+  await capturar(p, 'papeis')
+
+  await lateral(p).getByRole('link', { name: 'Segredos' }).click()
+  await p.getByRole('button', { name: /^Quem revela/ }).first().click()
+  const revela = p.getByRole('dialog').last()
+  await revela.waitFor()
+  await capturar(p, 'quem-revela')
+  await botao(revela, 'Cancelar').click()
+  passo('telas de pessoas, equipes, papéis e quem revela sem rolagem lateral nem falha de acessibilidade')
+}
+
 async function teclado(p) {
   const tecla = (t) => p.keyboard.press(t)
   const digitar = (t) => p.keyboard.type(t)
   const focado = () => p.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.id)
-  /** Avança com Tab até o controle com este nome. */
-  async function ate(nome) {
-    for (let i = 0; i < 200; i++) {
-      const atual = await p.evaluate(() => {
-        const e = document.activeElement
-        return e?.getAttribute('aria-label') || e?.labels?.[0]?.textContent || e?.textContent?.trim()
-      })
-      if (atual === nome) return
-      await tecla('Tab')
-    }
-    throw new Error(`Tab não chegou em ${nome}`)
-  }
+  const ate = (nome) => ateComTab(p, nome)
 
   await p.goto('/')
   await campo(p, 'Usuário').waitFor()
@@ -588,7 +746,7 @@ async function espera(p) {
   await visivel(p.getByRole('alert').filter({ hasText: 'Cancelado' }))
   await preso.soltar()
   await botao(p, 'Tentar de novo').click()
-  await visivel(p.getByRole('table'))
+  await visivel(p.getByRole('listitem').filter({ hasText: 'mferreira' }))
 
   await irAoCanal(p, 'geral')
   preso = await segurar(p, 'POST', /\/api\/documentos$/)
@@ -695,19 +853,12 @@ async function espera(p) {
   const dialogo = p.getByRole('dialog')
   await campo(dialogo, 'Nome').press('Tab')
   await invalido(campo(dialogo, 'Nome'), /Dê um nome.*Ex\./)
-  const quem = campo(dialogo, 'Quem vê (grupo do AD)')
-  await quem.fill('   ')
-  await quem.press('Tab')
-  await invalido(quem, /Ex\.: lastro-redes/)
   await botao(dialogo, 'Salvar').click()
   assert.ok(await campo(dialogo, 'Nome').evaluate((e) => e === document.activeElement), 'foco não foi para o campo errado')
   await capturar(p, 'campos-grupo')
   await campo(dialogo, 'Nome').fill('x'.repeat(100))
   await campo(dialogo, 'Nome').press('Tab')
-  await quem.fill('')
-  await quem.press('Tab')
   assert.equal(await campo(dialogo, 'Nome').getAttribute('aria-invalid'), 'false')
-  assert.equal(await quem.getAttribute('aria-invalid'), 'false')
   await botao(dialogo, 'Cancelar').click()
   await botao(p, 'Novo canal em Obras').click()
   await campo(p, 'Nome').press('Tab')
@@ -716,9 +867,9 @@ async function espera(p) {
 
   await lateral(p).getByRole('link', { name: 'Segredos' }).click()
   await visivel(p.getByRole('heading', { name: 'Guardar segredo' }))
-  for (const [nome, erro] of [['Rótulo', /Ex\.: /], ['Grupo que pode mostrar', /Ex\.: lastro-redes/]]) {
-    await campo(p, nome).press('Tab')
-    await invalido(campo(p, nome), erro)
+  for (const [nome, erro] of [['Rótulo', /Ex\.: /], ['Equipe que pode mostrar', /Escolha a equipe/]]) {
+    await p.getByLabel(nome, { exact: true }).press('Tab')
+    await invalido(p.getByLabel(nome, { exact: true }), erro)
   }
   const valor = p.getByLabel('Valor', { exact: true })
   await valor.focus()
@@ -735,13 +886,13 @@ async function espera(p) {
   const caixas = await celulas.evaluateAll((l) => l.map((e) => e.getBoundingClientRect().toJSON()))
   caixas.forEach((c, i) => assert.ok(i === 0 || c.top >= caixas[i - 1].bottom - 1, 'colunas lado a lado em 390'))
   assert.ok(caixas.every((c) => c.width > 300), 'célula estreita: palavra quebra no meio')
-  const topos = await linha.getByRole('button').evaluateAll((l) => l.map((e) => e.getBoundingClientRect().top))
+  const topos = await celulas.last().getByRole('button').evaluateAll((l) => l.map((e) => e.getBoundingClientRect().top))
   assert.equal(new Set(topos).size, 1, 'botões não estão lado a lado')
   assert.ok(await p.locator('.rolagem').evaluate((e) => e.scrollWidth <= e.clientWidth), 'rolagem lateral em Segredos')
   assert.equal(await p.getByRole('columnheader').count(), 4, 'leitor de tela perdeu os cabeçalhos')
   await p.setViewportSize({ width: 1440, height: 900 })
   await campo(p, 'Rótulo').fill('Impressora do térreo')
-  await campo(p, 'Grupo que pode mostrar').fill('lastro-redes')
+  await p.getByRole('combobox', { name: 'Equipe que pode mostrar' }).selectOption({ label: 'lastro-redes' })
   await valor.fill('Valor-Que-Nao-Repete-93')
   await valor.press('Tab')
   assert.equal(await valor.getAttribute('aria-invalid'), 'false')
@@ -830,11 +981,11 @@ async function espacos(p) {
 
   await botao(p, '+ Novo grupo').click()
   const dialogo = p.getByRole('dialog')
-  assert.equal(await campo(dialogo, 'Quem vê (grupo do AD)').count(), 0)
+  assert.equal(await dialogo.getByRole('button', { name: /Quem acessa/ }).count(), 0)
   await campo(dialogo, 'Nome').fill('Rascunhos')
   await botao(dialogo, 'Salvar').click()
   await botao(p, 'Novo canal em Rascunhos').click()
-  assert.equal(await campo(dialogo, 'Quem vê (grupo do AD)').count(), 0)
+  assert.equal(await dialogo.getByRole('button', { name: /Quem acessa/ }).count(), 0)
   assert.deepEqual(await dialogo.getByRole('combobox', { name: 'Grupo' }).locator('option').allInnerTexts(), ['Rascunhos'])
   await campo(dialogo, 'Nome').fill('notas')
   await botao(dialogo, 'Salvar').click()
@@ -844,7 +995,7 @@ async function espacos(p) {
   await caixa.press('Enter')
   const nota = info(p, 'Resumo gerado sobre os switches')
   await visivel(nota.getByText('não revisado'))
-  await visivel(p.getByText('só administradores'))
+  await visivel(p.getByText('só quem cuida do espaço IA'))
   await capturar(p, 'ia-canal')
 
   // Cada espaço lembra o seu canal; endereço direto abre no espaço dele.
@@ -880,28 +1031,55 @@ async function espacos(p) {
     await botao(info(q, titulo), `Mais ações de ${titulo}`).click()
     await botao(info(q, titulo), `Mover ${titulo}`).click()
     await q.getByRole('combobox', { name: 'Canal de destino' }).selectOption({ label: destino })
-    const pergunta = confirmacao(q, aceitar)
-    await botao(q.getByRole('dialog'), 'Mover').click()
-    return pergunta
+    await botao(q.getByRole('dialog', { name: 'Mover informação' }), 'Mover').click()
+    return confirmarPrevia(q, aceitar)
   }
   const titulo = 'Resumo gerado sobre os switches'
   const paraHumano = await mover(p, titulo, 'avisos', false)
-  assert.match(paraHumano, /todos que entram/)
+  assert.match(paraHumano, /Ganham/)
   assert.match(paraHumano, /revisões antigas/)
   assert.match(paraHumano, /quem revisou/)
-  await botao(p.getByRole('dialog'), 'Cancelar').click()
+  await botao(p.getByRole('dialog', { name: 'Mover informação' }), 'Cancelar').click()
   await mover(p, titulo, 'avisos', true)
   await nota.waitFor({ state: 'detached' })
   await botaoEspaco('Humano').click()
   await irAoCanal(p, 'avisos')
   await visivel(nota)
   assert.equal(await nota.getByText('não revisado').count(), 0)
-  assert.match(await mover(p, titulo, 'notas', true), /Quem não é administrador deixa de ver/)
+  assert.match(await mover(p, titulo, 'notas', true), /Perdem/)
   await nota.waitFor({ state: 'detached' })
   passo('mover entre os espaços pede confirmação nos dois sentidos')
 
   await lateral(p).getByRole('link', { name: 'Pessoas' }).click()
-  await visivel(p.getByRole('row', { name: new RegExp(`${LOGIN} administrador`) }))
+  await visivel(p.getByRole('listitem').filter({ hasText: 'mferreira' }))
+  assert.equal(await p.getByRole('main').getByRole('listitem').filter({ hasText: LOGIN }).count(), 0, 'emergência em Pessoas')
+
+  await lateral(p).getByRole('link', { name: 'Registros' }).click()
+  await visivel(p.getByRole('heading', { level: 1, name: 'Registros' }))
+  await visivel(p.getByText('revelou a senha').first())
+  await botao(p, 'Conferir').click()
+  await visivel(p.getByText(/íntegra, conferida/))
+  const sistema = p.getByRole('region', { name: 'Sistema' })
+  await visivel(sistema.getByText('não sei (nenhuma registrada)'))
+  await capturar(p, 'registros')
+  await p.getByLabel('Tipo').selectOption('senhas')
+  await p.waitForURL(/tipo=senhas/)
+  await p.getByText('criou o canal').first().waitFor({ state: 'detached' })
+  const [baixado] = await Promise.all([p.waitForEvent('download'), botao(p, 'Baixar CSV').press('Enter')])
+  const csv = readFileSync(await baixado.path(), 'utf8')
+  assert.ok(csv.includes('revelou a senha') && !csv.includes(SEGREDO), 'CSV')
+  await p.getByLabel('Tipo').selectOption('')
+  await p.getByLabel('Até').fill('2000-01-01')
+  await visivel(p.getByText('Nada registrado com esses filtros.'))
+  await p.setViewportSize({ width: 390, height: 844 })
+  await acessivel(p, 'registros vazio 390')
+  await p.getByLabel('Até').fill('')
+  await visivel(p.getByText('baixou os registros em CSV').first())
+  await acessivel(p, 'registros 390')
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= 390), 'rolagem horizontal')
+  await p.screenshot({ path: `${CAPTURAS}/registros-390.png` })
+  await p.setViewportSize({ width: 1440, height: 900 })
+  passo('registros: estado, filtro, CSV sem senha, vazio, teclado e 390')
 
   // Só teclado.
   await p.goto('/')
@@ -928,7 +1106,7 @@ async function espacos(p) {
   await comum.route(/\/api\/sessao(\/local)?$/, async (rota) => {
     const r = await rota.fetch()
     if (!r.ok()) return rota.fulfill({ response: r })
-    await rota.fulfill({ response: r, json: { ...(await r.json()), admin: false } })
+    await rota.fulfill({ response: r, json: { ...(await r.json()), admin: false, poderes: [] } })
   })
   await comum.goto('/')
   await entrar(comum)
@@ -936,6 +1114,7 @@ async function espacos(p) {
   assert.equal(await comum.getByRole('group', { name: 'Espaço' }).count(), 0)
   await comum.goto('/ia')
   await visivel(comum.getByRole('heading', { name: 'Não encontrado' }))
+  assert.equal(await lateral(comum).getByRole('link', { name: 'Registros' }).count(), 0)
   await comum.context().close()
   passo('quem não é administrador vê a lateral sem os botões')
 }
@@ -943,7 +1122,7 @@ async function espacos(p) {
 const modo = process.argv[2]
 const pagina = await sessao()
 try {
-  await { 'sem-cofre': semCofre, completo, espera, espacos, teclado }[modo](pagina)
+  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado }[modo](pagina)
 } catch (e) {
   problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
   await pagina.screenshot({ path: `${CAPTURAS}/falha.png` })

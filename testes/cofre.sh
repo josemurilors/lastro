@@ -72,6 +72,25 @@ bao kv get segredos/teste > /dev/null
 [[ $(eventos) == $((antes + 61)) ]] || morre "o cofre deixou de gravar depois de girar"
 
 girar() { docker exec "$@" "$nome" /bin/sh /openbao/girar.sh uma-vez 2>&1; }
+# Daqui em diante quem gira é o teste: o vigia parado não muda a contagem no meio. A trava
+# garante que ele não é parado no meio de uma rotação.
+docker exec "$nome" flock /openbao/logs/giro.trava pkill -STOP -f 'girar[.]sh server' || morre "sem vigia para parar"
+
+# Duas rotações ao mesmo tempo, com o último `mv` de uma atrasado: nenhuma sobrescreve a outra.
+bao kv get segredos/teste > /dev/null
+antes=$(eventos)
+docker exec -e AUDITORIA_MAXIMO=1 -e AUDITORIA_GUARDAR=200 "$nome" sh -c '
+  mv() { [ "$1" != /openbao/logs/auditoria.log ] || sleep 4; command mv "$@"; }
+  . /openbao/girar.sh' girar uma-vez > /dev/null 2>&1 &
+lenta=$!
+sleep 1
+girar -e AUDITORIA_MAXIMO=1 -e AUDITORIA_GUARDAR=200 > /dev/null
+bao kv get segredos/teste > /dev/null
+wait "$lenta" || true
+[[ $(eventos) == $((antes + 1)) ]] || morre "duas rotações juntas perderam evento: esperados $((antes + 1)), há $(eventos)"
+ok "duas rotações ao mesmo tempo não perdem evento"
+
+bao kv get segredos/teste > /dev/null
 girar -e AUDITORIA_GUARDAR=2 -e AUDITORIA_MAXIMO=1 > /dev/null
 [[ $(arquivos) == 2 ]] || morre "guardou $(arquivos) arquivos, o limite era 2"
 ok "guarda só a quantidade pedida"

@@ -47,19 +47,21 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Editor em blocos (Texto, Campos, Senha, Código) guardado como Markdown.
 - Documentos com autoria, diff por linha e palavra, restauração e links `[[assim]]`.
 - Cofre de senhas no OpenBao; o banco guarda só rótulo e impressões.
-- Auditoria encadeada por hash.
-- Grupo ou canal restrito a um grupo do AD, que quem está fora não vê.
+- Auditoria encadeada por hash, com a tela **Registros** para quem tem o poder `auditoria` ([detalhes](docs/registros.md)).
+- Grupo ou canal restrito não aparece para quem está fora dele (lista, busca, novidades e endereço direto respondem como se não existisse). O acesso é dado a pessoas e equipes (Ver, Escrever, Gerenciar); canal restrito dentro de grupo restrito exige os dois. Só a conta de emergência vê tudo ([permissões](docs/permissoes.md)).
 - Cópia de segurança diária cifrada, com restauração.
 - Troca de senha da conta local pelo painel.
 - Aviso quando o servidor demora, sem perder o texto.
 
-**Não faz:** terminal remoto, chamada a modelos de IA, sincronização entre instalações.
+**Não faz hoje:** terminal, chamada a modelos de IA, sincronização entre instalações.
 
 **O que vem a seguir.** Nada desta lista está pronto para uso:
 
 | Item | Especificação | Estado |
 | --- | --- | --- |
-| Permissões com contas e equipes locais e AD como complemento | [docs/permissoes.md](docs/permissoes.md) | especificado |
+| Interface de documentação no lugar do jeito de chat | [docs/leitura.md](docs/leitura.md) | especificado |
+| Uso pessoal sem AD nem certificado, tokens, exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado |
+| Terminal com agentes de IA, local ou por SSH | [docs/terminal.md](docs/terminal.md) | especificado |
 | Identidade própria para cada IA | [docs/espacos.md](docs/espacos.md) | especificado |
 | Memória para IAs | [docs/memoria.md](docs/memoria.md) | especificado; em medição num protótipo fora deste repositório |
 
@@ -182,19 +184,21 @@ Tudo em `/api`, JSON, cookie `__Host-` e cabeçalho `x-csrf` nas escritas (menos
 | `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler |
 | `…/{id}/revisoes`, `/diff`, `/restaurar`, `/arquivado`, `/canal` | editar, histórico, comparar, restaurar, arquivar, mover |
 | `/segredos`, `/segredos/{id}/valor`, `/revelar` | cofre |
-| `GET /feed`, `/usuarios`, `/auditoria` | novidades, pessoas, auditoria (administradores) |
+| `GET /feed`, `/usuarios`, `/auditoria` | novidades, pessoas, auditoria (poder `auditoria`) |
+| `/auditoria/{pessoas,sistema,integridade,csv}` | filtros, estado, cadeia e CSV da tela Registros |
+| `/contas`, `/equipes`, `/papeis`, `…/acessos`, `/segredos/{id}/reveladores` | permissões |
 
 Detalhes e códigos de erro: [especificação](docs/especificacao-fase-1.md).
 
 ## 7. Segurança e limites
 
-- **Uma conta local só.** Hoje a API aceita uma única conta local, e ela vê tudo; várias contas locais dependem da entrega de permissões.
+- **AD não testado de verdade.** A ligação com o AD foi conferida só contra um servidor simulado.
 - **Quem invade a API lê o cofre.** É um risco aceito do desenho.
 - **Chave do cofre:** sem `segredos/chave_unseal` os dados são perdidos; guarde uma cópia fora da máquina. A chave de recuperação não a substitui, mas permite gerar um token root novo (`infra/iniciar-cofre.sh` faz isso quando falta uma credencial).
 - **Filtro de senhas:** não protege senha com menos de 8 caracteres, com menos de 4 entre a primeira e a última letra ou número, ou com mais de 8 pedaços; o cadastro avisa (`protegida: false`) e não procura no histórico. Não decodifica entidades HTML nem escapes de Markdown.
 - **Palpites:** o limite de recusas reduz, mas não elimina, a chance de alguém com login deduzir uma senha testando textos. Acompanhe `texto.barrado` na auditoria.
-- **Restrição é de leitura.** Quem vê um canal pode escrever e editar nele. Revisões antigas que já tinham `||valor||` escrito antes desta versão continuam em claro.
-- **Quem restringe um canal a um grupo em que não está** deixa de vê-lo; só a conta local desfaz.
+- **Segredos antigos.** Revisões que já tinham `||valor||` escrito antes desta versão continuam em claro.
+- **`LDAP_GRUPO_ADMIN`** cria a equipe Administradores com o vínculo pendente: a conta de emergência confirma o grupo antes de ele valer.
 - **Sessões** ficam em memória: duram 8 horas e caem se a API reiniciar. Os contadores de tentativas também.
 - **Auditoria do banco:** quem for dono das tabelas ou superusuário pode desligar os triggers. A verificação não detecta a remoção das últimas linhas nem uma cadeia inteira refeita.
 - **Auditoria do cofre:** fica no volume `bao_auditoria`, com os valores em HMAC. **Se não puder ser gravada, o cofre para de responder.** O próprio contêiner a gira ao passar de 10 MB e guarda os 10 arquivos anteriores (`AUDITORIA_MAXIMO`, em bytes, e `AUDITORIA_GUARDAR` no `.env`); **o mais antigo é apagado**, então copie para fora o que precisar reter por mais tempo. Com menos de 512 MB livres, o aviso aparece em `docker compose logs openbao` e no fim de `infra/copia.sh agora`.

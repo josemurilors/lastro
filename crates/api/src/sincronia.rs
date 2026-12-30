@@ -2,6 +2,8 @@
 
 use crate::{
     estado::Estado,
+    fila,
+    ldap::Pessoa,
     sessao::{atualizar_grupos, derrubar},
 };
 
@@ -30,38 +32,38 @@ pub async fn sincronizar(estado: &Estado) -> Result<(), String> {
         return Err("o AD respondeu uma lista incompleta".into());
     }
     // Base de busca errada responde "não existe" para todos, sem erro.
-    if usuarios.len() > 1 && respostas.iter().all(Option::is_none) {
+    if usuarios.len() > 1 && respostas.iter().all(|r| matches!(r, Ok(None))) {
         return Err("nenhuma conta encontrada no AD: confira LDAP_BASE".into());
     }
-    let definir = "SELECT definir_usuario_ativo($1, $2, 'sincronia com o AD')";
-    // Primeiro as saídas, que liberam logins para quem os reaproveitou.
-    for ((id, _), _) in usuarios
+    let motivo = "sincronia com o AD";
+    // Quem não pôde ser conferido fica como está, sem renovar a validade do que veio do AD.
+    let conferidas: Vec<(i64, Option<&Pessoa>)> = usuarios
         .iter()
         .zip(&respostas)
-        .filter(|(_, p)| p.as_ref().is_none_or(|p| !p.ativo))
+        .filter_map(|((id, _), r)| match r {
+            Ok(p) => Some((*id, p.as_ref())),
+            Err(e) => {
+                eprintln!("usuário {id} não conferido: {e:?}");
+                None
+            }
+        })
+        .collect();
+    // Primeiro as saídas, que liberam logins para quem os reaproveitou.
+    for (id, _) in conferidas
+        .iter()
+        .filter(|(_, p)| p.is_none_or(|p| !p.ativo))
     {
-        sqlx::query(definir)
-            .bind(id)
-            .bind(false)
-            .execute(pool)
+        fila::definir_ativo(pool, *id, false, motivo)
             .await
             .map_err(banco)?;
         derrubar(estado, *id);
     }
-    for ((id, _), pessoa) in usuarios.iter().zip(&respostas) {
-        let Some(p) = pessoa.as_ref().filter(|p| p.ativo) else {
+    for (id, pessoa) in &conferidas {
+        let Some(p) = pessoa.filter(|p| p.ativo) else {
             continue;
         };
-        let atualizar = sqlx::query(
-            "UPDATE usuarios SET login = $2, nome = $3, administrador = $4 WHERE id = $1",
-        )
-        .bind(id)
-        .bind(&p.login)
-        .bind(&p.nome)
-        .bind(crate::sessao::contem(&p.grupos, &estado.cfg.grupo_admin))
-        .execute(pool)
-        .await;
-        let reativar = sqlx::query(definir).bind(id).bind(true).execute(pool).await;
+        let atualizar = atualizar(pool, *id, p).await;
+        let reativar = fila::definir_ativo(pool, *id, true, motivo).await;
         // Uma conta com problema não impede as outras.
         if let Err(e) = atualizar.and(reativar) {
             eprintln!("usuário {id} não atualizado: {e}");
@@ -69,4 +71,20 @@ pub async fn sincronizar(estado: &Estado) -> Result<(), String> {
         atualizar_grupos(estado, *id, &p.grupos);
     }
     Ok(())
+}
+
+async fn atualizar(pool: &sqlx::PgPool, id: i64, p: &Pessoa) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    fila::entre_mudancas(&mut tx).await?;
+    sqlx::query(
+        "UPDATE usuarios SET login = $2, nome = $3, grupos_ad = $4::uuid[], conferido_em = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&p.login)
+    .bind(&p.nome)
+    .bind(&p.grupos_guid)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }

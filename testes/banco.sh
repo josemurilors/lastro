@@ -40,6 +40,7 @@ rev() { # doc base [autor] [conteudo]
 
 # Cópia sem migração nenhuma, para testar a 0004 sobre dados antigos.
 q postgres "CREATE DATABASE antiga TEMPLATE lastro OWNER lastro_dono" > /dev/null
+q postgres "CREATE DATABASE antiga6 TEMPLATE lastro OWNER lastro_dono" > /dev/null
 
 for m in migrations/*.sql; do entrar -U lastro_dono --single-transaction -f "/$m" > /dev/null; done
 ok "migration aplica como lastro_dono"
@@ -102,8 +103,8 @@ igual "6: expurgo legítimo não é acusado" "$(app 'SELECT * FROM verificar_rev
 igual "6: audita o expurgo" "$(app "SELECT count(*) FROM auditoria WHERE acao = 'revisoes.expurgadas'")" 1
 
 # 7
-app "INSERT INTO segredos (rotulo, tipo, caminho_cofre, grupo_leitura, impressoes, criado_por, alterado_por)
-     VALUES ('switch', 'senha', 'rede/switch', 'ti', ARRAY['\\xc0ffee'::bytea], 1, 1)"
+app "INSERT INTO segredos (rotulo, tipo, caminho_cofre, grupo_leitura, impressoes, criado_por, alterado_por, responsavel_id)
+     VALUES ('switch', 'senha', 'rede/switch', 'ti', ARRAY['\\xc0ffee'::bytea], 1, 1, 1)"
 app "UPDATE segredos SET impressoes = impressoes || '\\xbeef'::bytea, trocado_em = now()"
 igual "7: criar e trocar auditam" \
   "$(app "SELECT string_agg(acao, ',' ORDER BY seq) FROM auditoria WHERE objeto LIKE 'segredo:%'")" 'segredo.criado,segredo.trocado'
@@ -122,7 +123,11 @@ igual "8: toda FK para usuarios é RESTRICT" \
   "$(dono "SELECT count(*) FILTER (WHERE confdeltype <> 'r'), count(*) > 0 FROM pg_constraint WHERE contype = 'f' AND confrelid = 'usuarios'::regclass")" '0|t'
 falha "8: login ativo único sem caixa" lastro_app 23505 "INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES (gen_random_uuid(), 'ANA', 'x', 'pessoa')"
 app "INSERT INTO usuarios (login, nome, tipo) VALUES ('local', 'local', 'local')"
-falha "8: só uma conta local" lastro_app 23505 "INSERT INTO usuarios (login, nome, tipo) VALUES ('outra', 'x', 'local')"
+app "INSERT INTO usuarios (login, nome, tipo) VALUES ('outra', 'x', 'local')"
+ok "8: várias contas locais"
+falha "8: login de conta local é único sem caixa" lastro_app 23505 "INSERT INTO usuarios (login, nome, tipo) VALUES ('OUTRA', 'x', 'local')"
+app "UPDATE usuarios SET emergencia = true WHERE login = 'local'"
+falha "8: só uma conta de emergência" lastro_app 23505 "UPDATE usuarios SET emergencia = true WHERE login = 'outra'"
 falha "8: conta local não tem guid_ad" lastro_app 23514 "INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES (gen_random_uuid(), 'w', 'w', 'local')"
 falha "8: pessoa exige guid_ad" lastro_app 23514 "INSERT INTO usuarios (login, nome, tipo) VALUES ('z', 'z', 'pessoa')"
 app "SELECT definir_usuario_ativo(1, false, 'saiu')" > /dev/null
@@ -233,5 +238,57 @@ nega "0004: canal não atravessa de espaço" 23514 "UPDATE canais SET categoria_
 nega "0004: a API não muda o espaço de um grupo" 42501 "UPDATE categorias SET espaco = 'humano'"
 if antiga lastro_dono -c "UPDATE categorias SET espaco = 'ia' WHERE nome = 'Geral'" > /dev/null 2>&1; then morre "0004: nem o dono muda o espaço"; fi
 ok "0004: nem o dono muda o espaço"
+
+# 0006 sobre dados antigos: ninguém ganha acesso; com o vínculo do AD confirmado, ninguém perde.
+velha() { docker exec -i "$nome" psql -XtAq -v ON_ERROR_STOP=1 -U "$1" -d antiga6 "${@:2}"; }
+for m in migrations/000[12345]*.sql; do velha lastro_dono --single-transaction -f "/$m" > /dev/null; done
+velha lastro_dono > /dev/null <<'SQL'
+INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES
+  (gen_random_uuid(), 'ana', 'Ana', 'pessoa'), (gen_random_uuid(), 'beto', 'Beto', 'pessoa'),
+  (gen_random_uuid(), 'fora', 'Fora', 'pessoa'), (NULL, 'local', 'Local', 'local');
+INSERT INTO categorias (id, nome, grupo_leitura) OVERRIDING SYSTEM VALUE VALUES (10, 'Redes', 'rede'), (11, 'Aberta', NULL);
+INSERT INTO categorias (id, nome, espaco) OVERRIDING SYSTEM VALUE VALUES (12, 'Notas', 'ia');
+INSERT INTO canais (id, categoria_id, nome, grupo_leitura) OVERRIDING SYSTEM VALUE VALUES
+  (10, 10, 'herda', NULL), (11, 10, 'dois', 'equipe'), (12, 11, 'livre', NULL), (13, 11, 'fechado', 'Rede'), (14, 12, 'ia', NULL);
+INSERT INTO segredos (id, rotulo, tipo, caminho_cofre, grupo_leitura, criado_por, alterado_por, canal_id)
+SELECT v.id, 'r', 't', v.id, v.grupo, 1, 1, v.canal FROM
+  (VALUES ('aaaaaaaa', 'rede', 10), ('bbbbbbbb', 'equipe', 12), ('cccccccc', 'equipe', 13), ('dddddddd', 'rede', NULL)) v(id, grupo, canal);
+SQL
+# A regra antiga, por pessoa: os grupos do AD de cada uma contra o grupo de cada grupo de canais e canal.
+velha lastro_dono > /dev/null <<'SQL'
+CREATE TABLE ad_de (login text, grupo text);
+INSERT INTO ad_de VALUES ('ana', 'rede'), ('ana', 'equipe'), ('beto', 'equipe'), ('fora', 'outros');
+CREATE TABLE antes AS
+SELECT u.id AS usuario, 'canal' AS tipo, c.id::text AS alvo
+FROM usuarios u JOIN canais c ON true JOIN categorias g ON g.id = c.categoria_id
+WHERE u.guid_ad IS NOT NULL AND g.espaco = 'humano'
+  AND (g.grupo_leitura IS NULL OR EXISTS (SELECT FROM ad_de a WHERE a.login = u.login AND a.grupo = lower(g.grupo_leitura)))
+  AND (c.grupo_leitura IS NULL OR EXISTS (SELECT FROM ad_de a WHERE a.login = u.login AND a.grupo = lower(c.grupo_leitura)));
+INSERT INTO antes
+SELECT u.id, 'segredo', s.id FROM usuarios u JOIN segredos s ON true
+WHERE u.guid_ad IS NOT NULL
+  AND EXISTS (SELECT FROM ad_de a WHERE a.login = u.login AND a.grupo = lower(s.grupo_leitura))
+  AND (s.canal_id IS NULL OR EXISTS (SELECT FROM antes x WHERE x.usuario = u.id AND x.tipo = 'canal' AND x.alvo = s.canal_id::text));
+GRANT SELECT ON antes, ad_de TO lastro_app;
+SQL
+velha lastro_dono --single-transaction -f /migrations/0006_permissoes.sql > /dev/null
+# Canal que a migração antiga criou para "geral" fica de fora da conta: era e segue aberto.
+depois="SELECT u.id AS usuario, 'canal' AS tipo, n.canal_id::text AS alvo FROM usuarios u, niveis_de_canal(u.id) n
+  JOIN canais c ON c.id = n.canal_id JOIN categorias g ON g.id = c.categoria_id
+  WHERE u.tipo = 'pessoa' AND n.nivel > 0 AND g.espaco = 'humano'
+  UNION ALL SELECT u.id, 'segredo', s FROM usuarios u, segredos_de(u.id) s WHERE u.tipo = 'pessoa'"
+diferenca="SELECT (SELECT count(*) FROM (($depois) EXCEPT SELECT * FROM antes) g),
+  (SELECT count(*) FROM (SELECT * FROM antes EXCEPT ($depois)) p)"
+velha lastro_dono -c "UPDATE usuarios u SET conferido_em = now(),
+  grupos_ad = ARRAY(SELECT md5(grupo)::uuid FROM ad_de a WHERE a.login = u.login) WHERE tipo = 'pessoa'" > /dev/null
+pendente=$(velha lastro_app -c "$diferenca")
+igual "0006: com o vínculo pendente, ninguém ganha" "${pendente%|*}" 0
+[[ ${pendente#*|} -gt 0 ]] || morre "0006: o vínculo pendente deveria suspender o que era restrito"
+velha lastro_dono -c "UPDATE equipe_ad SET guid = md5(lower(nome))::uuid" > /dev/null
+igual "0006: confirmado o vínculo, ninguém ganha nem perde" "$(velha lastro_app -c "$diferenca")" '0|0'
+igual "0006: a conta local vira a de emergência e o espaço IA fica sem lista" \
+  "$(velha lastro_app -c "SELECT (SELECT login FROM usuarios WHERE emergencia), (SELECT count(*) FROM acessos a JOIN categorias g ON g.id = a.categoria_id WHERE g.espaco = 'ia')")" 'local|0'
+igual "0006: cada segredo tem responsável e a cadeia segue íntegra" \
+  "$(velha lastro_app -c "SELECT count(*) FILTER (WHERE responsavel_id IS NULL), verificar_auditoria() IS NULL FROM segredos")" '0|t'
 
 echo "$passou verificações passaram."

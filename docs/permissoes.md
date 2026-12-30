@@ -66,9 +66,9 @@ Poderes, em lista fixa no código:
 - Uma equipe pode vincular grupos do AD. Quem está no grupo entra na equipe; quem sai do grupo sai, exceto se também foi adicionado à mão. A tela mostra de onde vem cada pessoa.
 - Pessoa do AD pode ser adicionada à mão a qualquer equipe e receber papel, sem mexer no AD.
 - Conta desativada no AD, ou fora de `LDAP_GRUPO_ACESSO`, não entra e perde a sessão aberta, mesmo com permissões dadas à mão ou sendo Administrador. AD fora do ar não desativa ninguém e não impede contas locais.
-- O que vem do AD tem validade: sem conferência bem-sucedida em 60 minutos, fica suspenso, até o AD voltar, o que veio **só** por grupo do AD e, para toda pessoa do AD, papéis e revelar segredo. Ler e escrever dados à mão continuam até a sessão vencer, porque é quando o AD cai que a equipe mais precisa da documentação. Por isso a tela recomenda que cada Administrador tenha também conta local. Falha ao conferir uma pessoa não interrompe a conferência das outras.
+- O que vem do AD tem validade: sem conferência bem-sucedida em 60 minutos, fica suspenso, até o AD voltar, o que veio **só** por grupo do AD e, para toda pessoa do AD, papéis e revelar segredo. Também fica suspenso mudar permissão: acesso, equipes, quem revela e mover entre canais. Ler e escrever dados à mão continuam até a sessão vencer, porque é quando o AD cai que a equipe mais precisa da documentação. Por isso a tela recomenda que cada Administrador tenha também conta local. Falha ao conferir uma pessoa não interrompe a conferência das outras.
 - Vínculo usa o identificador fixo do grupo (`objectGUID`), não o nome, inclusive nos grupos aninhados: renomear no AD não quebra, e outro grupo criado com o nome antigo não ganha acesso.
-- `LDAP_GRUPO_ACESSO` continua dizendo quem do AD pode entrar. `LDAP_GRUPO_ADMIN` vira opcional: se existir, é vinculado à equipe Administradores na primeira subida, e depois manda a tela.
+- `LDAP_GRUPO_ACESSO` continua dizendo quem do AD pode entrar. `LDAP_GRUPO_ADMIN` vira opcional: se existir, é vinculado, uma única vez, a uma equipe **nova** de administradores; depois manda a tela. O vínculo nasce pendente, e a emergência confirma o grupo. Nunca se reaproveita uma equipe pelo nome: se `Administradores` já existir, a nova recebe outro nome. Reiniciar não devolve papel retirado.
 
 ## Travas
 - Papéis, equipes com papel, senha de outra pessoa e vínculo do AD: só Administrador. Não há comparação de "quem pode mais".
@@ -79,11 +79,13 @@ Poderes, em lista fixa no código:
 - Toda concessão, retirada e vínculo vai para a auditoria com antes e depois.
 - Grupo do AD vinculado a uma equipe com papel de Administrador mostra aviso: quem controla esse grupo no AD controla o Lastro.
 - Identidade de IA nunca recebe papel, nem entra em equipe.
+- A permissão é conferida de novo na transação que grava documento ou segredo, com a linha travada: quem perdeu o acesso no meio do caminho não grava.
+- Nome de equipe não pode ser igual ao de um grupo do AD vinculado a outra equipe, nem o contrário.
 
 ## Tela
 - **Pessoas**, **Equipes** e **Papéis** num só lugar, "Pessoas e acesso". Busca, filtro local ou rede.
 - Em grupo e canal, "Quem acessa": lista com pessoa ou equipe e o nível, no mesmo formato em toda parte.
-- Antes de salvar mudança que abre ou fecha acesso, mostrar quem ganha e quem perde.
+- Antes de salvar mudança que abre ou fecha acesso, mostrar quem ganha e quem perde. Vale para listas, equipes, papéis, "quem vê" e para mover canal ou documento. Se parte do efeito está onde a pessoa não enxerga, aparece sempre a mesma frase, sem quantidade: "há efeitos em lugares que você não vê". A confirmação vale para o efeito inteiro, inclusive o oculto, e para quem do AD está com a conferência vencida.
 - Em toda parte: filtrar **antes** de contar, paginar ou avisar. `encontrada_em` deixa de dizer quantos lugares ocultos existem; diz só "pode haver outros lugares que você não vê", sempre com o mesmo texto. Auditoria segue a mesma regra.
 
 ## Migração
@@ -121,3 +123,5 @@ Cada caso é tratado à parte, nunca por uma regra geral para nulo:
 
 ## Aceito como limite
 Quem é responsável por uma equipe pode incluir a si ou a outros nela. Exigir aprovação de cada concedente travaria o dia a dia; a proteção é saber quem são os responsáveis antes de conceder, o aviso e a auditoria.
+
+Quem cria ou renomeia grupo ou canal descobre que um nome já está em uso, mesmo oculto. Permitir nomes repetidos confundiria mais do que protege: não ponha informação sensível no nome.

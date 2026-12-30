@@ -18,8 +18,11 @@ disco() {
   [ "$livre" -ge "$MINIMO" ] ||
     echo "AVISO: disco quase cheio (${livre} KB livres). Sem onde gravar a auditoria, o cofre para de responder." >&2
 }
-girar() {
-  [ -f "$log" ] && [ "$(stat -c %s "$log")" -ge "$MAXIMO" ] || return 0
+# Uma rotação por vez: duas juntas poriam dois `mv` sobre o mesmo `.1`, e um arquivo sumiria.
+# O nome da trava não começa como o do log, para não entrar na limpeza.
+girar() (
+  flock 9
+  [ -f "$log" ] && [ "$(stat -c %s "$log")" -ge "$MAXIMO" ] || exit 0
   i=$GUARDAR
   # Inclui sobras de um limite maior usado antes.
   for velho in "$log".*; do
@@ -33,7 +36,7 @@ girar() {
   # dumb-init da imagem, que repassa o sinal.
   mv "$log" "$log.1" && kill -HUP 1
   echo "auditoria do cofre girada" >&2
-}
+) 9> /openbao/logs/giro.trava
 
 case ${1-} in
   server)

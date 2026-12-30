@@ -59,6 +59,7 @@ export function Revelar({ id, rotulo }: { id: string; rotulo: string }) {
       {erro && <span role="alert">{erro}</span>}
       {pedirSenha && (
         <Confirmar
+          para="mostrar segredos"
           fechar={() => setPedirSenha(undefined)}
           feito={() => {
             setPedirSenha(undefined)
@@ -70,12 +71,13 @@ export function Revelar({ id, rotulo }: { id: string; rotulo: string }) {
   )
 }
 
-function Confirmar({ fechar, feito }: { fechar: () => void; feito: () => void }) {
+/** Diálogo de senha para o que o servidor responde 428; `para` completa a frase. */
+export function Confirmar({ para, fechar, feito }: { para: string; fechar: () => void; feito: () => void }) {
   const [erro, setErro] = useState<string>()
   const [enviando, setEnviando] = useState(false)
   return (
     <Dialogo titulo="Confirme sua senha" fechar={fechar}>
-      <p>Para mostrar segredos, repita a senha da sua conta. Vale por 10 minutos.</p>
+      <p>Para {para}, repita a senha da sua conta. Vale por 10 minutos.</p>
       <form
         onSubmit={async (e) => {
           e.preventDefault()

@@ -18,7 +18,7 @@ docker run -d --name "$pg" -p 127.0.0.1::5432 \
   -v "$tmp:/run/secrets:ro" \
   -v "$PWD/infra/postgres:/docker-entrypoint-initdb.d:ro" \
   -v "$PWD/migrations:/migrations:ro" \
-  postgres:18.7 > /dev/null
+  postgres:18.7 -c jit=off > /dev/null
 
 docker run -d --name "$bao" --hostname openbao -p 127.0.0.1::8200 --user 100:1000 \
   --read-only --cap-drop ALL --tmpfs /tmp -e BAO_ADDR=http://127.0.0.1:8200 \

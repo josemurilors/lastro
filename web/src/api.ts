@@ -1,6 +1,6 @@
 export type Espaco = 'humano' | 'ia'
 export type Autor = { nome: string; login: string; ativo: boolean }
-export type Eu = { login: string; nome: string; tipo: 'local' | 'pessoa'; grupos: string[]; admin: boolean; csrf: string }
+export type Eu = { id: number; emergencia: boolean; provisoria: boolean; senha_refeita_por: string | null; login: string; nome: string; tipo: 'local' | 'pessoa'; grupos: string[]; admin: boolean; poderes: string[]; csrf: string }
 export type Item = { id: number; tipo: string; canal_id: number; espaco: Espaco; titulo: string; arquivado_em: string | null; atualizado_em: string; autor: Autor }
 export type Documento = {
   id: number; tipo: string; canal_id: number; espaco: string; arquivado_em: string | null; numero: number; titulo: string
@@ -11,18 +11,18 @@ export type Documento = {
 }
 export type Revisao = { numero: number; titulo: string; resumo: string; linhas_mais: number; linhas_menos: number; restaurada_de: number | null; criada_em: string; expurgada: boolean; autor: Autor }
 export type Evento = { seq: number; quando: string; acao: string; documento_id?: number; canal_id?: number; numero?: number; titulo?: string; resumo?: string; linhas_mais?: number; linhas_menos?: number; segredo_id?: string; rotulo?: string; autor?: Autor }
-export type Segredo = { id: string; rotulo: string; tipo: string; grupo_leitura: string; trocado_em: string; protegida: boolean; alterado_por: Autor }
+export type Segredo = { id: string; rotulo: string; tipo: string; grupo_leitura: string; trocado_em: string; protegida: boolean; alterado_por: Autor; pode_revelar: boolean; responsavel: boolean }
 export type Guardado = Achado & { id?: string; placeholder?: string; protegida: boolean }
 
-export type Canal = { id: number; nome: string; ordem: number; grupo_leitura: string | null; arquivado_em: string | null; restrito: boolean; informacoes: number }
-export type Categoria = { id: number; nome: string; espaco: Espaco; ordem: number; grupo_leitura: string | null; arquivada_em: string | null; canais: Canal[] }
+export type Canal = { nivel: number; id: number; nome: string; ordem: number; grupo_leitura: string | null; arquivado_em: string | null; restrito: boolean; informacoes: number }
+export type Categoria = { nivel: number; id: number; nome: string; espaco: Espaco; ordem: number; grupo_leitura: string | null; arquivada_em: string | null; canais: Canal[] }
 export type Informacao = { id: number; tipo: string; numero: number; titulo: string; conteudo: string; criado_em: string; atualizado_em: string; autor: Autor; editor: Autor }
-export type Achado = { encontrada_em: { documento_id: number; numeros: number[] }[]; encontrada_em_outros: number }
+export type Achado = { encontrada_em: { documento_id: number; numeros: number[] }[] }
 export type Salvo = { id?: number; numero: number; segredos: (Achado & { id: string; protegida: boolean })[] }
 
 export class ErroApi extends Error {
   /** `incerto`: gravação sem resposta; o servidor pode ter salvo. */
-  constructor(public status: number, public corpo: { erro?: string; campo?: string; atual?: Documento }, public incerto = false) {
+  constructor(public status: number, public corpo: { erro?: string; campo?: string; atual?: Documento; previa?: unknown }, public incerto = false) {
     super(corpo.erro ?? `erro ${status}`)
   }
 }

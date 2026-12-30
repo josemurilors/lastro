@@ -10,7 +10,7 @@ export function acharCanal(categorias: Categoria[], id?: number) {
 export const requisitos = (grupoDaCategoria: string | null, doCanal: string | null) =>
   [grupoDaCategoria, doCanal].filter((g): g is string => !!g)
 
-/** Alguma exigência deixa de valer: mais gente passa a ver. */
-export const abre = (antes: string[], depois: string[]) => antes.some((g) => !depois.some((d) => d.toLowerCase() === g.toLowerCase()))
 
-export const quemVe = (reqs: string[]) => (reqs.length ? `quem está em ${reqs.join(' e também em ')}` : 'todos que entram')
+// Cada requisito é uma lista de equipes e pessoas, ou o aviso de que só os gerentes entram.
+export const quemVe = (reqs: string[]) =>
+  reqs.length ? `restrito a ${reqs.map((r) => (r === 'só quem gerencia' ? 'quem gerencia' : r)).join(' e também a ')}` : 'todos que entram'

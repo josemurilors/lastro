@@ -1,9 +1,10 @@
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { api, type Documento, type Informacao, type Salvo } from './api'
-import { abre, acharCanal, quemVe, requisitos } from './canais'
+import { acharCanal } from './canais'
 import { Dialogo, Envio, Falha, hora, Link, nome, quando, Situacao, useDados } from './comum'
 import { Conteudo } from './conteudo'
 import { App } from './contexto'
+import { useGravar } from './gravar'
 import { Diff } from './diff'
 import { buscarDiff } from './diffs'
 import { Editor, rascunhoDeDocumento } from './editor'
@@ -170,49 +171,37 @@ export function Previa({ id, numero, children }: { id: number; numero: number; c
 
 function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void }) {
   const { categorias, atualizar } = useContext(App)
-  const [erro, setErro] = useState<unknown>()
-  const [movendo, setMovendo] = useState(false)
+  const [para, setPara] = useState<number>()
+  const origem = acharCanal(categorias, de)?.grupo.espaco
+  const destino = acharCanal(categorias, para)?.grupo.espaco
+  const { gravar, ocupado, dialogos } = useGravar(
+    origem === 'ia' && destino === 'humano'
+      ? 'Vai com todo o histórico, inclusive revisões antigas, e você fica registrado como quem revisou.'
+      : 'Vai com todo o histórico, inclusive revisões antigas. As senhas continuam só para quem já podia vê-las.',
+  )
   return (
     <Dialogo titulo="Mover informação" fechar={fechar}>
       <form
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault()
-          const para = Number(new FormData(e.currentTarget).get('canal'))
-          const origem = acharCanal(categorias, de)!
-          const destino = acharCanal(categorias, para)!
-          const antes = requisitos(origem.grupo.grupo_leitura, origem.canal.grupo_leitura)
-          const depois = requisitos(destino.grupo.grupo_leitura, destino.canal.grupo_leitura)
-          let pergunta: string | undefined
-          if (origem.grupo.espaco !== destino.grupo.espaco)
-            pergunta =
-              destino.grupo.espaco === 'ia'
-                ? 'Mover para o espaço IA? Quem não é administrador deixa de ver esta informação e o histórico dela.'
-                : `Mover para o Humano? Passa a ser vista por ${quemVe(depois)}, com todo o histórico, inclusive revisões antigas. Você fica registrado como quem revisou. As senhas continuam só para quem já podia vê-las.`
-          else if (abre(antes, depois))
-            pergunta = `1 informação passa a ser vista por ${quemVe(depois)}. As senhas continuam só para quem já podia vê-las. Mover mesmo assim?`
-          if (pergunta && !confirm(pergunta)) return
-          setMovendo(true)
-          try {
-            await api('PUT', `/documentos/${id}/canal`, { canal_id: para })
+          const canal_id = Number(new FormData(e.currentTarget).get('canal'))
+          void gravar('PUT', `/documentos/${id}/canal`, { canal_id }, () => {
             atualizar()
             fechar()
-          } catch (x) {
-            setErro(x)
-            setMovendo(false)
-          }
+          })
         }}
       >
         <label htmlFor="destino">Canal de destino</label>
-        <select id="destino" name="canal" required>
+        <select id="destino" name="canal" required onChange={(e) => setPara(Number(e.target.value))}>
           {categorias.map((g) => (
             <optgroup key={g.id} label={g.espaco === 'ia' ? `IA · ${g.nome}` : g.nome}>
               {g.canais.filter((c) => c.id !== de && !c.arquivado_em).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </optgroup>
           ))}
         </select>
-        {!!erro && <Falha erro={erro} />}
+        {dialogos}
         <div className="acoes">
-          <Envio className="principal" ocupado={movendo} fazendo="Movendo…">Mover</Envio>
+          <Envio className="principal" ocupado={ocupado} fazendo="Movendo…">Mover</Envio>
           <button type="button" onClick={fechar}>Cancelar</button>
         </div>
       </form>

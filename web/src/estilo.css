@@ -266,3 +266,27 @@ dialog::backdrop { background: oklch(0.1 0.01 260 / 0.8); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* Registros */
+.filtros { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 8px; }
+.filtros label { display: grid; gap: 4px; margin: 0; }
+.registros { list-style: none; padding: 0; }
+.registros li { padding: 6px 0; border-bottom: 1px solid var(--divisoria); overflow-wrap: anywhere; }
+.registros summary { min-height: 44px; }
+.sistema { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
+.sistema dd { margin: 0; }
+@media (max-width: 480px) { .sistema { grid-template-columns: 1fr; } .sistema dd { margin-bottom: 8px; } .filtros label { flex: 1 1 100%; } }
+
+/* Pessoas e acesso */
+.abas { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; border-bottom: 1px solid var(--divisoria); }
+.abas a { display: inline-flex; align-items: center; min-height: 44px; }
+.abas a[aria-current] { color: var(--texto); font-weight: 600; text-decoration: none; }
+.linha-acesso { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.linha-acesso > :first-child { flex: 1; min-width: 12ch; }
+.linha-acesso select { width: auto; }
+.marcas { max-height: 12rem; overflow-y: auto; }
+.marcar { min-height: 32px; }
+fieldset { border: 1px solid var(--divisoria); margin: 8px 0; min-width: 0; }
+.avisos { padding: 0 16px; }
+/* Escrevendo, a altura é do editor: o aviso volta quando ele fecha. */
+.centro:has(.editor) .avisos { display: none; }

@@ -1,11 +1,9 @@
 # Registros
 
-> **Planejado.** O servidor já grava e devolve os eventos (`GET /auditoria`); falta a tela.
-
 Uma tela **Registros** na lateral, junto de Segredos e Pessoas, para responder "quem fez o quê, e quando" sem usar o terminal. Só leitura.
 
 ## Quem vê
-Quem tem o poder `auditoria` ([permissões](permissoes.md)). Evento sobre canal que a pessoa não vê fica fora da lista e de qualquer total. Quem não tem o poder não vê o item na lateral, e a API recusa.
+Quem tem o poder `auditoria` ([permissões](permissoes.md)). Evento sobre canal que a pessoa não vê fica fora da lista e de qualquer total. A numeração dos eventos (`seq`) aparece, então um buraco nela revela que há eventos ocultos; aceito, porque quem tem o poder é de confiança. Quem não tem o poder não vê o item na lateral, e a API recusa.
 
 ## Atividade
 - Uma linha por evento, do mais novo para o mais antigo: hora, pessoa (com "(desativado)" quando for o caso), frase em português e link para o documento, canal ou segredo.

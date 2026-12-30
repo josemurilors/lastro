@@ -3,7 +3,11 @@ INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES
   ('11111111-1111-1111-1111-111111111111', 'mferreira', 'Marina Ferreira', 'pessoa'),
   ('22222222-2222-2222-2222-222222222222', 'rcosta', 'Rafael Costa', 'pessoa');
 
-INSERT INTO categorias (nome, ordem, grupo_leitura) VALUES ('Redes', 1, NULL), ('Suporte', 2, NULL), ('Sistemas', 3, 'lastro-sistemas');
+INSERT INTO categorias (nome, ordem) VALUES ('Redes', 1), ('Suporte', 2), ('Sistemas', 3);
+INSERT INTO equipes (nome) VALUES ('lastro-sistemas'), ('lastro-direcao'), ('lastro-redes');
+INSERT INTO acessos (categoria_id, todos, nivel) SELECT id, true, 2 FROM categorias WHERE nome IN ('Redes', 'Suporte');
+INSERT INTO acessos (categoria_id, equipe_id, nivel)
+SELECT c.id, e.id, 2 FROM categorias c, equipes e WHERE c.nome = 'Sistemas' AND e.nome = 'lastro-sistemas';
 
 INSERT INTO canais (categoria_id, nome, ordem)
 SELECT c.id, v.nome, v.ordem::int

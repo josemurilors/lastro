@@ -39,15 +39,16 @@ export function Lateral({ espaco, trocarEspaco, canalAtual, caminho, sair, foi, 
           {c.restrito ? <Cadeado /> : <span aria-hidden="true">#</span>} {c.nome}
           {c.arquivado_em && ' (arquivado)'}
         </>,
-        c.id === canalAtual && !/^\/(novidades|segredos|pessoas|ia$)/.test(caminho),
+        c.id === canalAtual && !/^\/(novidades|segredos|pessoas|registros|ia$)/.test(caminho),
       )}
     </li>
   )
-  const visiveis = (g: Categoria) => g.canais.filter((c) => !c.arquivado_em || eu.admin)
+  const visiveis = (g: Categoria) => g.canais.filter((c) => !c.arquivado_em || c.nivel >= 3)
+  const criaGrupo = eu.poderes.includes(espaco === 'ia' ? 'espaco_ia' : 'canais')
 
   return (
     <nav className="lateral" aria-label="Canais e seções">
-      {eu.admin && (
+      {eu.poderes.includes('espaco_ia') && (
         <div className="espacos" role="group" aria-label="Espaço">
           {(['humano', 'ia'] as const).map((e) => (
             <button key={e} type="button" aria-pressed={espaco === e} onClick={() => trocarEspaco(e)}>
@@ -63,7 +64,7 @@ export function Lateral({ espaco, trocarEspaco, canalAtual, caminho, sair, foi, 
       ) : (
         <>
           {item('/novidades', 'Novidades')}
-          {categorias.filter((g) => g.espaco === espaco && (!g.arquivada_em || eu.admin)).map((g) => (
+          {categorias.filter((g) => g.espaco === espaco && (!g.arquivada_em || g.nivel >= 3)).map((g) => (
             <div className="grupo" key={g.id}>
               <details open>
                 <summary>
@@ -72,7 +73,7 @@ export function Lateral({ espaco, trocarEspaco, canalAtual, caminho, sair, foi, 
                 </summary>
                 <ul>{visiveis(g).map(canal)}</ul>
               </details>
-              {eu.admin && (
+              {g.nivel >= 3 && (
                 <span className="grupo-acoes">
                   <button type="button" aria-label={`Novo canal em ${g.nome}`} onClick={() => administrar({ novo: 'canal', grupo: g })}>+</button>
                   <button type="button" aria-label={`Editar o grupo ${g.nome}`} onClick={() => administrar({ grupo: g })}>⋯</button>
@@ -80,12 +81,13 @@ export function Lateral({ espaco, trocarEspaco, canalAtual, caminho, sair, foi, 
               )}
             </div>
           ))}
-          {eu.admin && <button type="button" className="ligacao" onClick={() => administrar({ novo: 'grupo', espaco })}>+ Novo grupo</button>}
+          {criaGrupo && <button type="button" className="ligacao" onClick={() => administrar({ novo: 'grupo', espaco })}>+ Novo grupo</button>}
         </>
       )}
       <div className="rodape">
         {item('/segredos', 'Segredos')}
         {item('/pessoas', 'Pessoas')}
+        {eu.poderes.includes('auditoria') && item('/registros', 'Registros')}
         <div className="etiqueta">{eu.login}{eu.tipo === 'local' && ' · conta local'}</div>
         {eu.tipo === 'local' && <button type="button" onClick={() => setTrocando(true)}>Trocar senha</button>}
         <button type="button" onClick={sair}>Sair</button>

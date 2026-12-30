@@ -1,100 +1,99 @@
-//! Quem vê o quê, num lugar só. Toda consulta que devolve conteúdo filtra pelo que sai daqui.
+//! Quem pode o quê, num lugar só. A regra está nas funções SQL da migração 0006
+//! (docs/permissoes.md); aqui só se lê o resultado, a cada pedido.
+
+use sqlx::PgConnection;
 
 use crate::{erro::Erro, estado::Estado, sessao::Sessao};
 
-/// Canais, categorias e grupos que uma sessão alcança. Só `Visao::de` constrói.
+/// O que uma sessão alcança agora. Só `Visao::de` e `Visao::ler` constroem.
+#[derive(sqlx::FromRow)]
 pub struct Visao {
-    /// A conta local, de emergência, vê tudo.
-    pub tudo: bool,
-    /// Grupos da sessão, em minúsculas.
-    pub grupos: Vec<String>,
+    pub usuario: i64,
+    /// A conta de `infra/conta-local.sh`: vê tudo sem depender das tabelas.
+    pub emergencia: bool,
+    /// Papel Administrador (ou emergência). Não mostra canal restrito.
+    pub administrador: bool,
+    pub poderes: Vec<String>,
+    /// Canais com pelo menos Ver.
     pub canais: Vec<i64>,
+    pub escreve: Vec<i64>,
+    pub gerencia: Vec<i64>,
+    /// Grupos de canais com pelo menos Ver.
     pub categorias: Vec<i64>,
+    pub gerencia_grupos: Vec<i64>,
+    /// Segredos que pode revelar e trocar.
+    pub segredos: Vec<String>,
 }
 
 impl Visao {
     pub async fn de(estado: &Estado, sessao: &Sessao) -> Result<Visao, Erro> {
-        let tudo = sessao.guid.is_none();
-        // O espaço IA é dos administradores, e a regra mora só aqui: tudo mais sai destes ids.
-        let ia = sessao.admin(estado);
-        let grupos: Vec<String> = sessao.grupos.iter().map(|g| g.to_lowercase()).collect();
-        let categorias: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM categorias
-             WHERE CASE espaco WHEN 'ia' THEN $3
-                   ELSE $1 OR grupo_leitura IS NULL OR lower(grupo_leitura) = ANY($2) END",
-        )
-        .bind(tudo)
-        .bind(&grupos)
-        .bind(ia)
-        .fetch_all(&estado.cfg.pool)
-        .await?;
-        // O canal só restringe mais: passa pela categoria e pelo canal.
-        let canais: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM canais WHERE categoria_id = ANY($3)
-             AND ($1 OR grupo_leitura IS NULL OR lower(grupo_leitura) = ANY($2))",
-        )
-        .bind(tudo)
-        .bind(&grupos)
-        .bind(&categorias)
-        .fetch_all(&estado.cfg.pool)
-        .await?;
-        Ok(Visao {
-            tudo,
-            grupos,
-            canais,
-            categorias,
-        })
+        let mut conexao = estado.cfg.pool.acquire().await?;
+        Self::ler(&mut conexao, sessao.usuario).await
     }
 
-    /// 404, igual a inexistente, se o documento não está num canal visível.
-    pub async fn documento(&self, estado: &Estado, id: i64) -> Result<(), Erro> {
-        let ve: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM documentos WHERE id = $1 AND canal_id = ANY($2))",
+    /// Lê pela conexão dada: dentro de uma transação, vale o que ela já gravou.
+    pub async fn ler(conexao: &mut PgConnection, usuario: i64) -> Result<Visao, Erro> {
+        let visao = sqlx::query_as(
+            "WITH c AS MATERIALIZED (SELECT * FROM niveis_de_canal($1)),
+                  g AS MATERIALIZED (SELECT * FROM niveis_de_grupo($1))
+             SELECT u.id AS usuario, u.emergencia, administrador(u.id) AS administrador,
+               poderes_de(u.id) AS poderes,
+               ARRAY(SELECT canal_id FROM c WHERE nivel > 0) AS canais,
+               ARRAY(SELECT canal_id FROM c WHERE nivel > 1) AS escreve,
+               ARRAY(SELECT canal_id FROM c WHERE nivel > 2) AS gerencia,
+               ARRAY(SELECT categoria_id FROM g WHERE nivel > 0) AS categorias,
+               ARRAY(SELECT categoria_id FROM g WHERE nivel > 2) AS gerencia_grupos,
+               ARRAY(SELECT segredos_de($1)) AS segredos
+             FROM usuarios u WHERE u.id = $1",
+        )
+        .bind(usuario)
+        .fetch_one(conexao)
+        .await?;
+        Ok(visao)
+    }
+
+    pub fn pode(&self, poder: &str) -> bool {
+        self.poderes.iter().any(|p| p == poder)
+    }
+
+    pub fn exigir(&self, poder: &str) -> Result<(), Erro> {
+        self.pode(poder).then_some(()).ok_or(Erro::Proibido)
+    }
+
+    /// Canal que a pessoa não vê é 404, igual a inexistente; o que só vê é 403.
+    pub fn exigir_escrita(&self, canal: i64) -> Result<(), Erro> {
+        if !self.canais.contains(&canal) {
+            return Err(Erro::NaoEncontrado);
+        }
+        self.escreve
+            .contains(&canal)
+            .then_some(())
+            .ok_or(Erro::Proibido)
+    }
+
+    /// 404, igual a inexistente, se o documento não está num canal visível. Devolve o canal.
+    pub async fn documento(&self, estado: &Estado, id: i64) -> Result<i64, Erro> {
+        sqlx::query_scalar("SELECT canal_id FROM documentos WHERE id = $1 AND canal_id = ANY($2)")
+            .bind(id)
+            .bind(&self.canais)
+            .fetch_optional(&estado.cfg.pool)
+            .await?
+            .ok_or(Erro::NaoEncontrado)
+    }
+
+    /// Canal em que a pessoa escreve e que aceita informação nova.
+    pub async fn canal_para_escrita(&self, estado: &Estado, id: i64) -> Result<(), Erro> {
+        self.exigir_escrita(id)?;
+        let arquivado: bool = sqlx::query_scalar(
+            "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL
+             FROM canais c JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
         )
         .bind(id)
-        .bind(&self.canais)
         .fetch_one(&estado.cfg.pool)
         .await?;
-        ve.then_some(()).ok_or(Erro::NaoEncontrado)
-    }
-
-    /// Canal visível que aceita informação nova. Devolve o grupo que vale para os segredos dele:
-    /// no espaço IA com diretório, o de administradores.
-    pub async fn canal_para_escrita(
-        &self,
-        estado: &Estado,
-        id: i64,
-    ) -> Result<Option<String>, Erro> {
-        let linha: Option<bool> = sqlx::query_scalar(
-            "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL
-             FROM canais c JOIN categorias g ON g.id = c.categoria_id
-             WHERE c.id = $1 AND c.id = ANY($2)",
-        )
-        .bind(id)
-        .bind(&self.canais)
-        .fetch_optional(&estado.cfg.pool)
-        .await?;
-        match linha.ok_or(Erro::NaoEncontrado)? {
-            true => Err(Erro::Invalido("canal arquivado")),
-            false => grupo_dos_segredos_de(estado, id).await,
+        if arquivado {
+            return Err(Erro::Invalido("canal arquivado"));
         }
+        Ok(())
     }
-}
-
-/// Grupo que vale para uma senha nascida no canal: o dele ou o do grupo de canais; no espaço IA
-/// com diretório, o de administradores. `None`: canal aberto, a pessoa escolhe. Não confere se
-/// quem pede enxerga o canal.
-pub async fn grupo_dos_segredos_de(estado: &Estado, canal: i64) -> Result<Option<String>, Erro> {
-    let cfg = &estado.cfg;
-    let da_ia =
-        (cfg.diretorio.is_some() && !cfg.grupo_admin.is_empty()).then_some(&cfg.grupo_admin);
-    let grupo = sqlx::query_scalar(
-        "SELECT CASE g.espaco WHEN 'ia' THEN $2 ELSE coalesce(c.grupo_leitura, g.grupo_leitura) END
-         FROM canais c JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
-    )
-    .bind(canal)
-    .bind(da_ia)
-    .fetch_one(&cfg.pool)
-    .await?;
-    Ok(grupo)
 }

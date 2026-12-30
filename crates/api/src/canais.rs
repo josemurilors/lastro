@@ -1,4 +1,5 @@
-//! Grupos de canais (`categorias`) e canais. Mudar exige ser administrador e enxergar o alvo.
+//! Grupos de canais (`categorias`) e canais. Mudar exige Gerenciar no alvo. O campo `grupo_leitura`
+//! é o atalho das telas para a lista de acesso (ver `permissoes`).
 
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ use crate::{
     acesso::Visao,
     erro::{Consulta, Corpo, Erro, codigo},
     estado::Estado,
+    fila::{Mudanca, auditar},
+    permissoes::{Alvo, Exigencia, concluir, conferir, definir_leitores, fotografar},
     sessao::Autenticado,
 };
 
@@ -40,15 +43,15 @@ fn repetido(e: sqlx::Error) -> Erro {
     e.into()
 }
 
-async fn espaco_de(estado: &Estado, categoria: i64) -> Result<String, Erro> {
+async fn espaco_de(conexao: &mut PgConnection, categoria: i64) -> Result<String, Erro> {
     let espaco = sqlx::query_scalar("SELECT espaco FROM categorias WHERE id = $1")
         .bind(categoria)
-        .fetch_one(&estado.cfg.pool)
+        .fetch_optional(conexao)
         .await?;
-    Ok(espaco)
+    espaco.ok_or(Erro::NaoEncontrado)
 }
 
-/// No espaço IA quem vê são os administradores; o banco também recusa.
+/// No espaço IA quem vê é quem tem o poder `espaco_ia`: não há lista.
 fn sem_quem_ve(espaco: &str, grupo: Option<&str>) -> Result<(), Erro> {
     if espaco == "ia" && grupo.is_some() {
         return Err(Erro::Invalido("o espaço IA não tem quem vê"));
@@ -56,28 +59,61 @@ fn sem_quem_ve(espaco: &str, grupo: Option<&str>) -> Result<(), Erro> {
     Ok(())
 }
 
-async fn visao_de_admin(estado: &Estado, eu: &Autenticado) -> Result<Visao, Erro> {
-    if !eu.sessao.admin(estado) {
-        return Err(Erro::Proibido);
-    }
-    Visao::de(estado, &eu.sessao).await
+/// Poder para criar um grupo de canais naquele espaço.
+fn exigir_criacao(v: &Visao, espaco: &str) -> Result<(), Erro> {
+    v.exigir(if espaco == "ia" {
+        "espaco_ia"
+    } else {
+        "canais"
+    })
 }
 
-async fn auditar(
-    conexao: &mut PgConnection,
-    ator: i64,
-    acao: &str,
-    objeto: String,
-    detalhes: Value,
-) -> Result<(), Erro> {
-    sqlx::query("SELECT auditar($1, $2, $3, $4)")
-        .bind(ator)
-        .bind(acao)
-        .bind(objeto)
-        .bind(detalhes)
-        .execute(conexao)
+/// 404 se não vê; 403 se vê e não gerencia.
+fn exigir_gerencia(ve: &[i64], gerencia: &[i64], id: i64) -> Result<(), Erro> {
+    if !ve.contains(&id) {
+        return Err(Erro::NaoEncontrado);
+    }
+    gerencia.contains(&id).then_some(()).ok_or(Erro::Proibido)
+}
+
+/// O "quem vê" como está gravado, no formato das telas.
+async fn quem_ve(conexao: &mut PgConnection, alvo: Alvo) -> Result<Option<String>, Erro> {
+    let (grupo, canal) = match alvo {
+        Alvo::Grupo(g) => (Some(g), None),
+        Alvo::Canal(c) => (None, Some(c)),
+    };
+    let quem = sqlx::query_scalar("SELECT quem_ve($1, $2)")
+        .bind(grupo)
+        .bind(canal)
+        .fetch_one(conexao)
         .await?;
-    Ok(())
+    Ok(quem)
+}
+
+/// O "quem vê" pedido é outro que o gravado? Devolver o mesmo não mexe em nada.
+async fn difere(m: &mut Mudanca, alvo: Alvo, novo: Option<&str>) -> Result<bool, Erro> {
+    let atual = quem_ve(&mut m.tx, alvo).await?;
+    let minusculo = |s: &str| s.trim().to_lowercase();
+    Ok(atual.as_deref().map(minusculo) != novo.map(minusculo))
+}
+
+/// Reescreve a lista só se o que veio difere do que está gravado: devolver o mesmo não mexe em
+/// nada, mesmo numa lista mais rica do que este campo consegue dizer. Mudar exige senha confirmada.
+async fn aplicar_quem_ve(
+    estado: &Estado,
+    eu: &Autenticado,
+    m: &mut Mudanca,
+    alvo: Alvo,
+    novo: Option<&str>,
+) -> Result<(), Erro> {
+    if !difere(m, alvo, novo).await? {
+        return Ok(());
+    }
+    if !eu.sessao.confirmado() {
+        return Err(Erro::ConfirmarSenha);
+    }
+    m.exigir_ad().await?;
+    definir_leitores(estado, m, alvo, novo).await
 }
 
 pub async fn listar(
@@ -86,13 +122,17 @@ pub async fn listar(
 ) -> Result<Json<Value>, Erro> {
     let v = Visao::de(&estado, &eu.sessao).await?;
     let categorias: Value = sqlx::query_scalar(
-        "SELECT coalesce(jsonb_agg(jsonb_build_object(
-            'id', g.id, 'nome', g.nome, 'espaco', g.espaco, 'ordem', g.ordem, 'grupo_leitura', g.grupo_leitura,
+        "WITH ng AS MATERIALIZED (SELECT * FROM niveis_de_grupo($3)),
+              nc AS MATERIALIZED (SELECT * FROM niveis_de_canal($3))
+         SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'nivel', (SELECT nivel FROM ng WHERE ng.categoria_id = g.id),
+            'id', g.id, 'nome', g.nome, 'espaco', g.espaco, 'ordem', g.ordem, 'grupo_leitura', quem_ve(g.id, NULL),
             'arquivada_em', g.arquivada_em,
             'canais', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                'nivel', (SELECT nivel FROM nc WHERE nc.canal_id = c.id),
                 'id', c.id, 'nome', c.nome, 'ordem', c.ordem,
-                'grupo_leitura', c.grupo_leitura, 'arquivado_em', c.arquivado_em,
-                'restrito', coalesce(c.grupo_leitura, g.grupo_leitura) IS NOT NULL,
+                'grupo_leitura', quem_ve(NULL, c.id), 'arquivado_em', c.arquivado_em,
+                'restrito', quem_ve(g.id, NULL) IS NOT NULL OR quem_ve(NULL, c.id) IS NOT NULL,
                 'informacoes', (SELECT count(*) FROM documentos d WHERE d.canal_id = c.id))
                 ORDER BY c.ordem, lower(c.nome)), '[]')
               FROM canais c WHERE c.categoria_id = g.id AND c.id = ANY($2)))
@@ -101,6 +141,7 @@ pub async fn listar(
     )
     .bind(&v.categorias)
     .bind(&v.canais)
+    .bind(v.usuario)
     .fetch_one(&estado.cfg.pool)
     .await?;
     Ok(Json(json!({ "categorias": categorias })))
@@ -117,62 +158,57 @@ pub struct Categoria {
     grupo_leitura: Option<String>,
     #[serde(default)]
     arquivada: bool,
+    previa: Option<String>,
 }
 
-/// Grava o grupo e o evento de auditoria na transação dada; quem chama já conferiu tudo.
+/// Grava o grupo de canais, sem lista de acesso, e o evento de auditoria.
 pub(crate) async fn inserir_categoria(
     conexao: &mut PgConnection,
     nome: &str,
     ordem: i32,
-    grupo: Option<&str>,
     autor: i64,
     espaco: &str,
 ) -> Result<i64, Erro> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO categorias (nome, ordem, grupo_leitura, criado_por, espaco)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO categorias (nome, ordem, criado_por, espaco) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(nome)
     .bind(ordem)
-    .bind(grupo)
     .bind(autor)
     .bind(espaco)
     .fetch_one(&mut *conexao)
     .await
     .map_err(repetido)?;
-    let detalhes = json!({ "nome": nome, "grupo_leitura": grupo, "espaco": espaco });
+    let detalhes = json!({ "nome": nome, "espaco": espaco });
     let objeto = format!("categoria:{id}");
-    auditar(conexao, autor, "categoria.criada", objeto, detalhes).await?;
+    auditar(conexao, autor, "categoria.criada", &objeto, detalhes).await?;
     Ok(id)
 }
 
-/// Como `inserir_categoria`, para um canal.
+/// Como `inserir_categoria`, para um canal, que nasce herdando o grupo.
 pub(crate) async fn inserir_canal(
     conexao: &mut PgConnection,
     categoria: i64,
     nome: &str,
-    grupo: Option<&str>,
     ordem: i32,
     autor: i64,
 ) -> Result<i64, Erro> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO canais (categoria_id, nome, grupo_leitura, ordem, criado_por)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO canais (categoria_id, nome, ordem, criado_por) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(categoria)
     .bind(nome)
-    .bind(grupo)
     .bind(ordem)
     .bind(autor)
     .fetch_one(&mut *conexao)
     .await
     .map_err(repetido)?;
-    let detalhes = json!({ "nome": nome, "grupo_leitura": grupo, "categoria": categoria });
+    let detalhes = json!({ "nome": nome, "categoria": categoria });
     auditar(
         conexao,
         autor,
         "canal.criado",
-        format!("canal:{id}"),
+        &format!("canal:{id}"),
         detalhes,
     )
     .await?;
@@ -184,19 +220,60 @@ pub async fn criar_categoria(
     eu: Autenticado,
     Corpo(c): Corpo<Categoria>,
 ) -> Result<(StatusCode, Json<Value>), Erro> {
-    visao_de_admin(&estado, &eu).await?;
-    validar(&c.nome, c.grupo_leitura.as_deref())?;
     let espaco = c.espaco.as_deref().unwrap_or("humano");
+    exigir_criacao(&Visao::de(&estado, &eu.sessao).await?, espaco)?;
+    validar(&c.nome, c.grupo_leitura.as_deref())?;
     if !["humano", "ia"].contains(&espaco) {
         return Err(Erro::Invalido("espaço desconhecido"));
     }
     sem_quem_ve(espaco, c.grupo_leitura.as_deref())?;
-    let mut tx = estado.cfg.pool.begin().await?;
-    let autor = eu.sessao.usuario;
-    let grupo = c.grupo_leitura.as_deref();
-    let id = inserir_categoria(&mut tx, &c.nome, c.ordem, grupo, autor, espaco).await?;
-    tx.commit().await?;
+    let mut m = Mudanca::abrir(&estado, &eu).await?;
+    exigir_criacao(&m.ator, espaco)?;
+    let antes = match c.grupo_leitura {
+        Some(_) => Some(fotografar(&mut m.tx).await?),
+        None => None,
+    };
+    let id = inserir_categoria(&mut m.tx, &c.nome, c.ordem, m.ator.usuario, espaco).await?;
+    if espaco == "humano" {
+        // Restringir um grupo novo também é mudar permissão.
+        if c.grupo_leitura.is_some() && !eu.sessao.confirmado() {
+            return Err(Erro::ConfirmarSenha);
+        }
+        grupo_novo(&estado, &mut m, id, c.grupo_leitura.as_deref()).await?;
+    }
+    if let Some(antes) = antes {
+        let contexto = format!("categoria.criada{}{:?}", c.nome, c.grupo_leitura);
+        let exigencia = Exigencia {
+            visto: c.previa.as_deref(),
+            vinculo: None,
+            revelam: None,
+            novo: Some(("grupo", id, &c.nome)),
+        };
+        conferir(&estado, &mut m, antes, &contexto, exigencia).await?;
+    }
+    m.conferir_travas().await?;
+    m.tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// Lista de um grupo recém-criado: quem lê, e Gerenciar para quem criou.
+pub(crate) async fn grupo_novo(
+    estado: &Estado,
+    m: &mut Mudanca,
+    id: i64,
+    quem: Option<&str>,
+) -> Result<(), Erro> {
+    definir_leitores(estado, m, Alvo::Grupo(id), quem).await?;
+    if !m.ator.emergencia {
+        sqlx::query(
+            "INSERT INTO acessos (categoria_id, usuario_id, nivel) VALUES ($1, $2, 3) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(m.ator.usuario)
+        .execute(&mut *m.tx)
+        .await?;
+    }
+    Ok(())
 }
 
 pub async fn alterar_categoria(
@@ -205,41 +282,54 @@ pub async fn alterar_categoria(
     Path(id): Path<i64>,
     Corpo(c): Corpo<Categoria>,
 ) -> Result<StatusCode, Erro> {
-    let v = visao_de_admin(&estado, &eu).await?;
-    if !v.categorias.contains(&id) {
-        return Err(Erro::NaoEncontrado);
-    }
     validar(&c.nome, c.grupo_leitura.as_deref())?;
-    let espaco = espaco_de(&estado, id).await?;
+    let mut m = Mudanca::abrir(&estado, &eu).await?;
+    exigir_gerencia(&m.ator.categorias, &m.ator.gerencia_grupos, id)?;
+    let espaco = espaco_de(&mut m.tx, id).await?;
     if c.espaco.as_ref().is_some_and(|novo| *novo != espaco) {
         return Err(Erro::Invalido("o espaço de um grupo não muda"));
     }
     sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
-    let mut tx = estado.cfg.pool.begin().await?;
+    let alvo = Alvo::Grupo(id);
+    let muda = espaco == "humano" && difere(&mut m, alvo, c.grupo_leitura.as_deref()).await?;
+    let antes = match muda {
+        true => Some(fotografar(&mut m.tx).await?),
+        false => None,
+    };
     sqlx::query(
-        "UPDATE categorias SET nome = $2, ordem = $3, grupo_leitura = $4,
-             arquivada_em = CASE WHEN $5 THEN coalesce(arquivada_em, now()) END
+        "UPDATE categorias SET nome = $2, ordem = $3,
+             arquivada_em = CASE WHEN $4 THEN coalesce(arquivada_em, now()) END
          WHERE id = $1",
     )
     .bind(id)
     .bind(&c.nome)
     .bind(c.ordem)
-    .bind(&c.grupo_leitura)
     .bind(c.arquivada)
-    .execute(&mut *tx)
+    .execute(&mut *m.tx)
     .await
     .map_err(repetido)?;
+    if muda {
+        aplicar_quem_ve(&estado, &eu, &mut m, alvo, c.grupo_leitura.as_deref()).await?;
+    }
     let detalhes =
         json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura, "arquivada": c.arquivada });
-    auditar(
-        &mut tx,
-        eu.sessao.usuario,
-        "categoria.alterada",
-        format!("categoria:{id}"),
-        detalhes,
-    )
-    .await?;
-    tx.commit().await?;
+    let objeto = format!("categoria:{id}");
+    match antes {
+        Some(antes) => {
+            let visto = c.previa.as_deref();
+            concluir(
+                &estado,
+                m,
+                antes,
+                visto,
+                "categoria.alterada",
+                objeto,
+                detalhes,
+            )
+            .await?;
+        }
+        None => m.fechar("categoria.alterada", objeto, detalhes).await?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -251,26 +341,7 @@ pub struct NovoCanal {
     ordem: i32,
     #[serde(deserialize_with = "explicito")]
     grupo_leitura: Option<String>,
-}
-
-pub async fn criar_canal(
-    State(estado): State<Arc<Estado>>,
-    eu: Autenticado,
-    Corpo(c): Corpo<NovoCanal>,
-) -> Result<(StatusCode, Json<Value>), Erro> {
-    let v = visao_de_admin(&estado, &eu).await?;
-    if !v.categorias.contains(&c.categoria_id) {
-        return Err(Erro::NaoEncontrado);
-    }
-    validar(&c.nome, c.grupo_leitura.as_deref())?;
-    let espaco = espaco_de(&estado, c.categoria_id).await?;
-    sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
-    let mut tx = estado.cfg.pool.begin().await?;
-    let autor = eu.sessao.usuario;
-    let grupo = c.grupo_leitura.as_deref();
-    let id = inserir_canal(&mut tx, c.categoria_id, &c.nome, grupo, c.ordem, autor).await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+    previa: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +354,44 @@ pub struct Canal {
     grupo_leitura: Option<String>,
     #[serde(default)]
     arquivado: bool,
+    previa: Option<String>,
+}
+
+pub async fn criar_canal(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Corpo(c): Corpo<NovoCanal>,
+) -> Result<(StatusCode, Json<Value>), Erro> {
+    validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let mut m = Mudanca::abrir(&estado, &eu).await?;
+    let v = &m.ator;
+    exigir_gerencia(&v.categorias, &v.gerencia_grupos, c.categoria_id)?;
+    let espaco = espaco_de(&mut m.tx, c.categoria_id).await?;
+    sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
+    let autor = m.ator.usuario;
+    let antes = match c.grupo_leitura {
+        Some(_) => Some(fotografar(&mut m.tx).await?),
+        None => None,
+    };
+    let id = inserir_canal(&mut m.tx, c.categoria_id, &c.nome, c.ordem, autor).await?;
+    if let Some(antes) = antes {
+        let alvo = Alvo::Canal(id);
+        aplicar_quem_ve(&estado, &eu, &mut m, alvo, c.grupo_leitura.as_deref()).await?;
+        let contexto = format!(
+            "canal.criado{}{}{:?}",
+            c.categoria_id, c.nome, c.grupo_leitura
+        );
+        let exigencia = Exigencia {
+            visto: c.previa.as_deref(),
+            vinculo: None,
+            revelam: None,
+            novo: Some(("canal", id, &c.nome)),
+        };
+        conferir(&estado, &mut m, antes, &contexto, exigencia).await?;
+    }
+    m.conferir_travas().await?;
+    m.tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
 pub async fn alterar_canal(
@@ -291,46 +400,59 @@ pub async fn alterar_canal(
     Path(id): Path<i64>,
     Corpo(c): Corpo<Canal>,
 ) -> Result<StatusCode, Erro> {
-    let v = visao_de_admin(&estado, &eu).await?;
-    if !v.canais.contains(&id) || !v.categorias.contains(&c.categoria_id) {
-        return Err(Erro::NaoEncontrado);
-    }
     validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let mut m = Mudanca::abrir(&estado, &eu).await?;
+    exigir_gerencia(&m.ator.canais, &m.ator.gerencia, id)?;
     let de: i64 = sqlx::query_scalar("SELECT categoria_id FROM canais WHERE id = $1")
         .bind(id)
-        .fetch_one(&estado.cfg.pool)
+        .fetch_one(&mut *m.tx)
         .await?;
-    let espaco = espaco_de(&estado, c.categoria_id).await?;
-    if espaco_de(&estado, de).await? != espaco {
+    if de != c.categoria_id {
+        // Trocar de grupo muda quem vê: exige gerenciar o destino e a senha confirmada.
+        exigir_gerencia(&m.ator.categorias, &m.ator.gerencia_grupos, c.categoria_id)?;
+        if !eu.sessao.confirmado() {
+            return Err(Erro::ConfirmarSenha);
+        }
+        m.exigir_ad().await?;
+    }
+    let espaco = espaco_de(&mut m.tx, c.categoria_id).await?;
+    if espaco_de(&mut m.tx, de).await? != espaco {
         return Err(Erro::Invalido("canal não muda de espaço"));
     }
     sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
-    let mut tx = estado.cfg.pool.begin().await?;
+    let alvo = Alvo::Canal(id);
+    let troca_lista =
+        espaco == "humano" && difere(&mut m, alvo, c.grupo_leitura.as_deref()).await?;
+    let antes = match troca_lista || de != c.categoria_id {
+        true => Some(fotografar(&mut m.tx).await?),
+        false => None,
+    };
     sqlx::query(
-        "UPDATE canais SET categoria_id = $2, nome = $3, ordem = $4, grupo_leitura = $5,
-             arquivado_em = CASE WHEN $6 THEN coalesce(arquivado_em, now()) END
+        "UPDATE canais SET categoria_id = $2, nome = $3, ordem = $4,
+             arquivado_em = CASE WHEN $5 THEN coalesce(arquivado_em, now()) END
          WHERE id = $1",
     )
     .bind(id)
     .bind(c.categoria_id)
     .bind(&c.nome)
     .bind(c.ordem)
-    .bind(&c.grupo_leitura)
     .bind(c.arquivado)
-    .execute(&mut *tx)
+    .execute(&mut *m.tx)
     .await
     .map_err(repetido)?;
+    if troca_lista {
+        aplicar_quem_ve(&estado, &eu, &mut m, alvo, c.grupo_leitura.as_deref()).await?;
+    }
     let detalhes = json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura,
                            "categoria": c.categoria_id, "arquivado": c.arquivado });
-    auditar(
-        &mut tx,
-        eu.sessao.usuario,
-        "canal.alterado",
-        format!("canal:{id}"),
-        detalhes,
-    )
-    .await?;
-    tx.commit().await?;
+    let objeto = format!("canal:{id}");
+    match antes {
+        Some(antes) => {
+            let visto = c.previa.as_deref();
+            concluir(&estado, m, antes, visto, "canal.alterado", objeto, detalhes).await?;
+        }
+        None => m.fechar("canal.alterado", objeto, detalhes).await?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -19,7 +19,10 @@ import { Entrar } from './entrar'
 import { Lateral, TrocaRapida } from './lateral'
 import { Referencias } from './markdown'
 import { Novidades } from './novidades'
-import { Pessoas } from './pessoas'
+import { Gente } from './pessoas'
+import { AvisosDaConta, PrimeiraSenha } from './primeiro'
+import { QuemAcessa, type Lugar } from './acesso'
+import { Registros } from './registros'
 import { limpar, pendente, rascunhos } from './rascunhos'
 import { guardar, ir, useRota } from './rota'
 import { Segredos } from './segredos'
@@ -64,6 +67,14 @@ function Raiz() {
         <Entrar ad={config.dados.ad} entrou={entrou} />
       </main>
     )
+  const sair = async () => {
+    if (pendente() && !confirm('Há texto não salvo, que será perdido. Sair mesmo assim?')) return
+    await api('DELETE', '/sessao').catch(() => {})
+    limpar()
+    guardar(null)
+    location.assign('/')
+  }
+  if (eu.provisoria) return <PrimeiraSenha eu={eu} feito={conferir} sair={() => void sair()} />
   return (
     <Sessao
       eu={eu}
@@ -71,13 +82,7 @@ function Raiz() {
       ad={config.dados.ad}
       versao={versao}
       atualizar={() => setVersao((v) => v + 1)}
-      sair={async () => {
-        if (pendente() && !confirm('Há texto não salvo, que será perdido. Sair mesmo assim?')) return
-        await api('DELETE', '/sessao').catch(() => {})
-        limpar()
-        guardar(null)
-        location.assign('/')
-      }}
+      sair={() => void sair()}
     >
       {vencida && <Vencida ad={config.dados.ad} entrou={entrou} />}
     </Sessao>
@@ -143,6 +148,7 @@ function Casca({ sair }: { sair: () => void }) {
   const [menu, setMenu] = useState(false)
   const [troca, setTroca] = useState(false)
   const [administrar, setAdministrar] = useState<Alvo>()
+  const [acesso, setAcesso] = useState<Lugar>()
   const [espaco, setEspaco] = useState<Espaco>('humano')
   /** Último canal de cada espaço, só em memória. */
   const [ultimos, setUltimos] = useState<Partial<Record<Espaco, number>>>({})
@@ -159,7 +165,7 @@ function Casca({ sair }: { sair: () => void }) {
   const comparando = documento && acao === 'diff'
   const painel = documento && !comparando && (!acao || acao === 'editar' || acao === 'historico')
   const canalAtual = doEndereco ?? ultimos[espaco]
-  const semCanalNaIa = primeiro === 'ia' && eu.admin
+  const semCanalNaIa = primeiro === 'ia' && eu.poderes.includes('espaco_ia')
   const noCentro = semCanalNaIa ? 'ia' : espacoDe(doEndereco)
   const lembrar = (e: Espaco, canal: number) => setUltimos((u) => ({ ...u, [e]: canal }))
   function trocarEspaco(e: Espaco) {
@@ -234,14 +240,18 @@ function Casca({ sair }: { sair: () => void }) {
   }, [])
 
   const achado = acharCanal(categorias, canalAtual)
-  const admin = eu.admin && achado && (
-    <button type="button" onClick={() => setAdministrar(achado)}>Editar canal</button>
+  const admin = achado && achado.canal.nivel >= 3 && (
+    <>
+      {achado.grupo.espaco === 'humano' && <button type="button" onClick={() => setAcesso(achado)}>Quem acessa</button>}
+      <button type="button" onClick={() => setAdministrar(achado)}>Editar canal</button>
+    </>
   )
 
   let tela
   if (primeiro === 'novidades') tela = <Novidades />
   else if (primeiro === 'segredos') tela = <Segredos />
-  else if (primeiro === 'pessoas') tela = <Pessoas />
+  else if (primeiro === 'pessoas') tela = <Gente />
+  else if (primeiro === 'registros' && eu.poderes.includes('auditoria')) tela = <Registros />
   else if (primeiro === 'novo') tela = <Nova titulo={busca.get('titulo') ?? ''} canal={canalAtual ?? primeiroCanal?.id} />
   else if (comparando) tela = <Comparar id={documento} de={numero('de')} ate={numero('ate')} />
   else if (semCanalNaIa) tela = <IaVazia />
@@ -254,6 +264,7 @@ function Casca({ sair }: { sair: () => void }) {
       </div>
       <Lateral espaco={espaco} trocarEspaco={trocarEspaco} canalAtual={canalAtual} caminho={caminho} sair={sair} foi={() => setMenu(false)} administrar={setAdministrar} />
       <main className="centro" ref={centro}>
+        <AvisosDaConta />
         {tela ? (
           <div className="folha"><div className="pagina">{tela}</div></div>
         ) : canalAtual ? (
@@ -284,7 +295,24 @@ function Casca({ sair }: { sair: () => void }) {
         </aside>
       )}
       {troca && <TrocaRapida fechar={() => setTroca(false)} foi={() => setMenu(false)} />}
-      {administrar && <Administrar alvo={administrar} fechar={() => setAdministrar(undefined)} />}
+      {administrar && (
+        <Administrar
+          alvo={administrar}
+          fechar={() => setAdministrar(undefined)}
+          quemAcessa={(l) => {
+            setAdministrar(undefined)
+            setAcesso(l)
+          }}
+        />
+      )}
+      {acesso && (
+        <QuemAcessa
+          key={acesso.canal?.id ?? `g${acesso.grupo.id}`}
+          lugar={acesso}
+          verGrupo={() => setAcesso({ grupo: acesso.grupo })}
+          fechar={() => setAcesso(undefined)}
+        />
+      )}
     </div>
   )
 }
@@ -294,7 +322,7 @@ function IaVazia() {
     <>
       <h1>O espaço IA está vazio</h1>
       <p>Aqui ficam o que as IAs escrevem e os rascunhos para elas. Quem organiza os grupos e canais é a própria IA.</p>
-      <p className="discreto">Só administradores veem este espaço. Você também pode criar um grupo pela lateral.</p>
+      <p className="discreto">Só quem tem permissão vê este espaço. Você também pode criar um grupo pela lateral.</p>
     </>
   )
 }

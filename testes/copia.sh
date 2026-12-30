@@ -178,6 +178,8 @@ exigir infra/copia.sh agora
 exigir infra/copia.sh estado
 primeira=$(ultima_copia)
 [[ -n $primeira ]] || morre "estado não lista a cópia"
+evento=$(docker compose exec -T postgres psql -XAtq -U postgres -d lastro -c 'SELECT acao FROM auditoria ORDER BY seq DESC LIMIT 1' < /dev/null)
+[[ $evento == copia.feita ]] || morre "a cópia não entrou na auditoria: $evento"
 exigir infra/copia.sh conferir "$primeira"
 cp segredos/copia_ultima "$tmp/ultima"
 date -u -d '49 hours ago' +%Y%m%dT%H%M%SZ > segredos/copia_ultima
@@ -216,6 +218,8 @@ ok "4: a cópia parcial não é listada e a anterior continua"
 
 # Cofre desligado com senhas no banco: melhor falhar do que copiar pela metade.
 recusa "cofre" env COMPOSE_PROFILES= infra/copia.sh agora
+evento=$(docker compose exec -T postgres psql -XAtq -U postgres -d lastro -c 'SELECT acao FROM auditoria ORDER BY seq DESC LIMIT 1' < /dev/null)
+[[ $evento == copia.falhou ]] || morre "a falha da cópia não entrou na auditoria: $evento"
 
 # Instalação que já tinha o cofre antes da cópia: iniciar-cofre.sh cria a credencial que falta.
 rm segredos/copia_role_id segredos/copia_secret_id

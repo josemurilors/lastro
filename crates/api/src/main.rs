@@ -3,13 +3,17 @@
 //! `pacote` exporta e importa pastas de Markdown (ver `infra/pacote.sh`).
 
 mod acesso;
+mod avisos;
 mod canais;
 mod consultas;
 mod documentos;
 mod erro;
 mod estado;
+mod fila;
 mod ldap;
 mod pacote;
+mod permissoes;
+mod registros;
 mod segredos;
 mod sessao;
 mod sincronia;
@@ -25,9 +29,11 @@ use std::{
 
 use axum::{
     Router,
+    body::{Body, to_bytes},
+    extract::Request,
     http::{HeaderValue, header},
-    middleware::map_response,
-    response::Response,
+    middleware::{Next, from_fn, map_response},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use lastro_vault::Cofre;
@@ -69,8 +75,24 @@ rotas! {
     "/sessao/confirmar" => post sessao::confirmar;
     "/sessao/senha" => post sessao::trocar_senha;
     "/feed" => get consultas::feed;
-    "/auditoria" => get consultas::auditoria;
+    "/auditoria" => get registros::listar;
+    "/auditoria/pessoas" => get registros::consultar;
+    "/auditoria/sistema" => get registros::consultar;
+    "/auditoria/integridade" => get registros::consultar;
+    "/auditoria/csv" => post registros::baixar;
     "/usuarios" => get consultas::usuarios;
+    "/avisos" => get avisos::listar;
+    "/ad/grupos/{id}" => get avisos::grupo_do_ad;
+    "/contas" => post permissoes::criar_conta;
+    "/contas/{id}/senha" => post permissoes::refazer_senha;
+    "/contas/{id}/ativa" => put permissoes::ativar_conta;
+    "/equipes" => get permissoes::equipes, post permissoes::criar_equipe;
+    "/equipes/{id}" => put permissoes::alterar_equipe, delete permissoes::apagar_equipe;
+    "/papeis" => get permissoes::papeis, post permissoes::criar_papel;
+    "/papeis/{id}" => put permissoes::alterar_papel;
+    "/categorias/{id}/acessos" => get permissoes::acessos_do_grupo, put permissoes::mudar_acessos_do_grupo;
+    "/canais/{id}/acessos" => get permissoes::acessos_do_canal, put permissoes::mudar_acessos_do_canal;
+    "/segredos/{id}/reveladores" => get permissoes::reveladores, put permissoes::mudar_reveladores;
     "/canais" => get canais::listar, post canais::criar_canal;
     "/canais/{id}" => put canais::alterar_canal;
     "/canais/{id}/informacoes" => get canais::informacoes;
@@ -89,9 +111,28 @@ rotas! {
     "/segredos/{id}/revelar" => post segredos::revelar;
 }
 
+/// Deadlock ou falha de serialização desfazem a transação inteira: o pedido roda mais uma vez.
+async fn repetir_disputa(pedido: Request, proximo: Next) -> Response {
+    let (partes, corpo) = pedido.into_parts();
+    // O mesmo limite que o `Json` do axum aplica.
+    let Ok(corpo) = to_bytes(corpo, 2 * 1024 * 1024).await else {
+        return Erro::PedidoInvalido.into_response();
+    };
+    let de_novo = Request::from_parts(partes.clone(), Body::from(corpo.clone()));
+    let resposta = proximo
+        .clone()
+        .run(Request::from_parts(partes, Body::from(corpo)))
+        .await;
+    if resposta.extensions().get::<erro::Repetir>().is_none() {
+        return resposta;
+    }
+    proximo.run(de_novo).await
+}
+
 fn app(estado: Arc<Estado>, estaticos: &Path) -> Router {
     let api = rotas()
         .fallback(|| async { Erro::NaoEncontrado })
+        .layer(from_fn(repetir_disputa))
         .layer(map_response(|mut r: Response| async {
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -200,6 +241,7 @@ fn configurar() -> Result<Config, Falha> {
 async fn servir() -> Result<(), Falha> {
     let estado = Arc::new(Estado::novo(configurar()?));
     if estado.cfg.diretorio.is_some() {
+        permissoes::preparar_administradores(&estado).await?;
         let estado = estado.clone();
         tokio::spawn(async move {
             let mut relogio = tokio::time::interval(Duration::from_secs(300));

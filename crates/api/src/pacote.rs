@@ -22,7 +22,8 @@ use crate::{
     documentos::{self, Texto, tem_senha},
     erro::Erro,
     estado::{Config, Estado},
-    sessao,
+    fila::Mudanca,
+    sessao::{self, Autenticado},
 };
 
 const FORMATO: &str = "lastro-pacote/1";
@@ -171,7 +172,7 @@ async fn exportar(
     let autor = sessao::autor_local(estado).await?;
     let pool = &estado.cfg.pool;
     let (categoria, nome_grupo, grupo_restrito): (i64, String, bool) = sqlx::query_as(
-        "SELECT id, nome, grupo_leitura IS NOT NULL FROM categorias
+        "SELECT id, nome, quem_ve(id, NULL) IS NOT NULL FROM categorias
          WHERE espaco = 'humano' AND arquivada_em IS NULL AND lower(nome) = lower($1)",
     )
     .bind(grupo)
@@ -179,7 +180,7 @@ async fn exportar(
     .await?
     .ok_or("grupo não encontrado no espaço Humano")?;
     let todos: Vec<(i64, String, bool)> = sqlx::query_as(
-        "SELECT id, nome, grupo_leitura IS NOT NULL FROM canais
+        "SELECT id, nome, quem_ve(NULL, id) IS NOT NULL FROM canais
          WHERE categoria_id = $1 AND arquivado_em IS NULL ORDER BY ordem, lower(nome)",
     )
     .bind(categoria)
@@ -298,8 +299,8 @@ async fn exportar(
         destino.join("pacote.json"),
         serde_json::to_string_pretty(&manifesto)? + "\n",
     )?;
-    let detalhes =
-        json!({ "grupo": nome_grupo, "arquivos": arquivos.len(), "com_restritos": com_restritos });
+    let detalhes = json!({ "grupo": nome_grupo, "grupo_id": categoria,
+        "arquivos": arquivos.len(), "com_restritos": com_restritos });
     auditar(&mut tx, autor, "pacote.exportado", &nome, detalhes).await?;
     tx.commit().await?;
 
@@ -504,7 +505,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
     Ok((manifesto, entradas, avisos, barradas))
 }
 
-async fn importar(
+pub(crate) async fn importar(
     estado: &Estado,
     raiz: &Path,
     aplicar: bool,
@@ -512,21 +513,29 @@ async fn importar(
 ) -> Result<(), Falha> {
     let (manifesto, entradas, avisos, mut barradas) = ler_pacote(estado, raiz).await?;
     let autor = sessao::autor_local(estado).await?;
-    let pool = &estado.cfg.pool;
     // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('pacote:' || $1))")
-        .bind(&manifesto.nome)
-        .execute(&mut *tx)
+    // Mesma fila das permissões: o grupo novo nasce com lista, e duas importações não criam em dobro.
+    let eu = Autenticado {
+        token: String::new(),
+        sessao: sessao::sessao_local(autor),
+    };
+    let mut m = Mudanca::abrir(estado, &eu).await?;
+    // De novo, na transação que grava. A emergência alcança tudo; o que pode ter mudado é ela.
+    let ativo: bool = sqlx::query_scalar("SELECT ativo FROM usuarios WHERE id = $1 FOR SHARE")
+        .bind(autor)
+        .fetch_one(&mut *m.tx)
         .await?;
+    if !ativo {
+        return Err("a conta de emergência foi desativada".into());
+    }
 
     let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
     let grupo: Option<(i64, Option<String>, bool)> = sqlx::query_as(
-        "SELECT id, grupo_leitura, arquivada_em IS NOT NULL FROM categorias
+        "SELECT id, quem_ve(id, NULL), arquivada_em IS NOT NULL FROM categorias
          WHERE espaco = 'humano' AND lower(nome) = lower($1)",
     )
     .bind(&manifesto.grupo)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *m.tx)
     .await?;
     if let Some((_, atual, arquivado)) = &grupo {
         if *arquivado {
@@ -551,7 +560,7 @@ async fn importar(
         )
         .bind(&manifesto.nome)
         .bind(&e.caminho)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *m.tx)
         .await?;
         let Some((documento, hash_antes, revisar_antes)) = origem else {
             novas.push(e);
@@ -562,10 +571,10 @@ async fn importar(
                 "SELECT d.tipo, r.titulo, r.conteudo, d.revisao_atual, d.arquivado_em IS NOT NULL
                  FROM documentos d
                  JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
-                 WHERE d.id = $1 FOR UPDATE OF d",
+                 WHERE d.id = $1 FOR NO KEY UPDATE OF d",
             )
             .bind(documento)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *m.tx)
             .await?;
         let d = Documento {
             id: documento,
@@ -601,7 +610,7 @@ async fn importar(
     let conhecidas: Vec<String> =
         sqlx::query_scalar("SELECT caminho FROM origens WHERE pacote = $1 ORDER BY caminho")
             .bind(&manifesto.nome)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *m.tx)
             .await?;
     let sumiram: Vec<&String> = conhecidas
         .iter()
@@ -639,7 +648,9 @@ async fn importar(
                 estado,
                 Some(autor),
                 "texto.barrado",
-                json!({ "pacote": manifesto.nome, "arquivos": barradas.len() }),
+                // Sem nome de pacote nem de grupo: o id é o que decide quem vê o evento.
+                json!({ "origem": "pacote", "arquivos": barradas.len(),
+                    "grupo_id": grupo.as_ref().map(|g| g.0) }),
             )
             .await?;
         }
@@ -656,7 +667,10 @@ async fn importar(
             let quem = quem_ve
                 .ok_or("grupo novo: diga quem vê com --quem-ve todos ou --quem-ve \"<grupo>\"")?;
             canais::validar(&manifesto.grupo, quem)?;
-            canais::inserir_categoria(&mut tx, &manifesto.grupo, 0, quem, autor, "humano").await?
+            let id =
+                canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, "humano").await?;
+            canais::grupo_novo(estado, &mut m, id, quem).await?;
+            id
         }
     };
     let mut mudou = !(novas.is_empty() && atualizadas.is_empty() && so_origem.is_empty());
@@ -667,7 +681,7 @@ async fn importar(
         )
         .bind(categoria)
         .bind(&c.nome)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *m.tx)
         .await?;
         // 0: canal arquivado sem informação nova; ninguém usa este destino.
         destinos.push(match existente {
@@ -682,7 +696,7 @@ async fn importar(
             Some(_) => return Err(format!("{}: o canal está arquivado", c.pasta).into()),
             None => {
                 mudou = true;
-                canais::inserir_canal(&mut tx, categoria, &c.nome, None, ordem, autor).await?
+                canais::inserir_canal(&mut m.tx, categoria, &c.nome, ordem, autor).await?
             }
         });
     }
@@ -694,7 +708,7 @@ async fn importar(
     };
     for e in &novas {
         let id = documentos::inserir(
-            &mut tx,
+            &mut m.tx,
             destinos[e.canal],
             &e.cabecalho.tipo,
             autor,
@@ -703,7 +717,7 @@ async fn importar(
         .await?;
         let hash = formato::resumo(&e.cabecalho.titulo, &e.cabecalho.tipo, &e.texto);
         guardar_origem(
-            &mut tx,
+            &mut m.tx,
             &manifesto.nome,
             &e.caminho,
             id,
@@ -713,9 +727,18 @@ async fn importar(
         .await?;
     }
     for (e, d, hash) in &atualizadas {
-        documentos::gravar(&mut tx, d.id, d.numero, autor, &texto(e), &d.conteudo, None).await?;
+        documentos::gravar(
+            &mut m.tx,
+            d.id,
+            d.numero,
+            autor,
+            &texto(e),
+            &d.conteudo,
+            None,
+        )
+        .await?;
         guardar_origem(
-            &mut tx,
+            &mut m.tx,
             &manifesto.nome,
             &e.caminho,
             d.id,
@@ -726,7 +749,7 @@ async fn importar(
     }
     for (e, id, hash) in &so_origem {
         guardar_origem(
-            &mut tx,
+            &mut m.tx,
             &manifesto.nome,
             &e.caminho,
             *id,
@@ -736,9 +759,9 @@ async fn importar(
         .await?;
     }
     if mudou {
-        let detalhes = json!({ "grupo": manifesto.grupo, "novas": novas.len(), "atualizadas": atualizadas.len(), "conflitos": conflitos.len() });
+        let detalhes = json!({ "grupo": manifesto.grupo, "grupo_id": categoria, "novas": novas.len(), "atualizadas": atualizadas.len(), "conflitos": conflitos.len() });
         auditar(
-            &mut tx,
+            &mut m.tx,
             autor,
             "pacote.importado",
             &manifesto.nome,
@@ -746,7 +769,7 @@ async fn importar(
         )
         .await?;
     }
-    tx.commit().await?;
+    m.tx.commit().await?;
     println!("gravado");
     Ok(())
 }

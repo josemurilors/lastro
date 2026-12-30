@@ -16,6 +16,7 @@ falhar() {
 ao_sair() {
   local codigo=$?
   [[ -z ${com_trava-} ]] || rm -rf "$tmp"
+  [[ $codigo == 0 || ${comando-} != agora ]] || registrar copia.falhou > /dev/null 2>&1 || true
   if [[ $codigo != 0 && ${comando-} == agora && -n ${DISPLAY-}${WAYLAND_DISPLAY-} ]] && command -v notify-send > /dev/null; then
     notify-send -u critical "Lastro: a cópia falhou" "${motivo:-veja: journalctl --user -u lastro-copia}" || true
   fi
@@ -75,6 +76,7 @@ tem_cofre() {
   grep -qx openbao <<< "$servicos"
 }
 sql() { docker compose exec -T postgres psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d "${2:-lastro}" -c "$1"; }
+registrar() { sql "SELECT auditar(NULL, '$1', 'copia')"; }
 # Uma linha: migração | contagens | último hash da auditoria.
 consulta="SELECT concat_ws('|',
   (SELECT max(version) FROM _sqlx_migrations),
@@ -195,6 +197,8 @@ agora() {
   cmp -s "$tmp/manifesto" "$tmp/volta/manifesto" || falhar "conferência falhou: o manifesto voltou diferente"
   echo "$nome" > segredos/copia_ultima
   reter
+  # A tela Registros lê daqui a última cópia boa.
+  registrar copia.feita > /dev/null || echo "cópia: não consegui registrar a cópia na auditoria" >&2
   echo "Cópia $nome enviada e conferida."
   # Disco cheio para o cofre: quem roda a cópia precisa saber.
   ! tem_cofre || docker compose exec -T openbao /bin/sh /openbao/girar.sh disco < /dev/null || true

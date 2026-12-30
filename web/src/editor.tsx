@@ -1,8 +1,9 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { EquipeDaSenha, FALTA_EQUIPE, type Quem } from './equipe-senha'
 import { api, ErroApi, explicar, type Documento, type Salvo } from './api'
 import { analisar, type Bloco, deFicha, esconder, mudar, pareceFicha, serializar, suspeitas, vaoParaOCofre } from './blocos'
 import { acharCanal } from './canais'
-import { Aviso, Campo, Conferir, Envio, Link, nome, obrigatorio, useCampos } from './comum'
+import { Aviso, Campo, Conferir, Envio, Link, nome, useCampos } from './comum'
 import { App } from './contexto'
 import { comparar, Diff } from './diff'
 import { assinarCaixas, assinatura, avisarCaixas, type BlocoEd, emEnvio, falhas, type Rascunho, rascunhos, sujo } from './rascunhos'
@@ -48,9 +49,9 @@ export function VaoParaOCofre({ texto }: { texto: string }) {
 }
 
 /** Campo pedido quando o canal é aberto e há senha nova: quem poderá mostrá-la. */
-export function QuemVeASenha({ valor, mudar, id }: { valor: string; mudar: (v: string) => void; id: string }) {
-  const campos = useCampos({ grupo_segredo: obrigatorio('Diga o grupo. Ex.: lastro-redes', 200) })
-  return <Campo campos={campos} rotulo="Quem pode ver a senha (grupo do AD)" id={id} name="grupo_segredo" value={valor} onChange={(e) => mudar(e.target.value)} autoComplete="off" />
+export function QuemVeASenha({ valor, mudar, id }: { valor: Quem; mudar: (v: Quem) => void; id: string }) {
+  const campos = useCampos({ grupo_segredo: FALTA_EQUIPE })
+  return <EquipeDaSenha campos={campos} rotulo="Quem pode ver a senha (equipe)" id={id} name="grupo_segredo" valor={valor} mudar={mudar} />
 }
 
 export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }: {
@@ -91,7 +92,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
 
   const conteudo = markdown ?? serializar(r.blocos)
   const achado = acharCanal(categorias, canalId)
-  const semPerguntar = achado?.canal.restrito || (achado?.grupo.espaco === 'ia' && ad)
+  const semPerguntar = achado?.grupo.espaco === 'ia' && ad
   const soTexto = markdown ?? r.blocos.filter((b) => b.tipo === 'texto' || b.tipo === 'campos').map((b) => b.bruto).join('\n')
   const temSenhaNova = r.blocos.some((b) => b.tipo === 'senha' && b.valor) || !!vaoParaOCofre(soTexto)?.length
   const pedeGrupo = (temSenhaNova && !semPerguntar) || falha?.corpo.campo === 'grupo_segredo'

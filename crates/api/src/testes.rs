@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::{
     estado::{Config, ContaLocal, Estado},
-    ldap::{Diretorio, ErroAd, Futuro, Pessoa},
+    ldap::{Conferidas, Diretorio, ErroAd, Futuro, GrupoAd, Pessoa},
 };
 
 const SENHA_LOCAL: &str = "senha da conta local";
@@ -41,13 +41,16 @@ impl AdFalso {
             nome: format!("Pessoa {login}"),
             ativo: true,
             grupos: grupos.iter().map(|g| g.to_string()).collect(),
+            grupos_guid: grupos.iter().map(|g| guid_de_grupo(g)).collect(),
         };
         contas.push((pessoa, format!("senha-{login}")));
     }
 
     fn mudar(&self, login: &str, f: impl FnOnce(&mut Pessoa)) {
         let mut contas = self.contas.lock().unwrap();
-        f(&mut contas.iter_mut().find(|c| c.0.login == login).unwrap().0);
+        let p = &mut contas.iter_mut().find(|c| c.0.login == login).unwrap().0;
+        f(p);
+        p.grupos_guid = p.grupos.iter().map(|g| guid_de_grupo(g)).collect();
     }
 
     fn apagar(&self, login: &str) {
@@ -80,19 +83,39 @@ impl Diretorio for AdFalso {
         })
     }
 
-    fn conferir<'a>(
-        &'a self,
-        guids: &'a [String],
-    ) -> Futuro<'a, Result<Vec<Option<Pessoa>>, ErroAd>> {
+    fn grupo<'a>(&'a self, nome: &'a str) -> Futuro<'a, Result<Option<GrupoAd>, ErroAd>> {
+        Box::pin(async move {
+            self.no_ar()?;
+            Ok(Some(GrupoAd {
+                guid: guid_de_grupo(nome),
+                local: format!("CN={nome},OU=Grupos,DC=exemplo"),
+            }))
+        })
+    }
+
+    fn conferir<'a>(&'a self, guids: &'a [String]) -> Futuro<'a, Result<Conferidas, ErroAd>> {
         Box::pin(async move {
             self.no_ar()?;
             let contas = self.contas.lock().unwrap();
             Ok(guids
                 .iter()
-                .map(|g| contas.iter().find(|c| &c.0.guid == g).map(|c| c.0.clone()))
+                .map(|g| Ok(contas.iter().find(|c| &c.0.guid == g).map(|c| c.0.clone())))
                 .collect())
         })
     }
+}
+
+/// O `objectGUID` do AD falso: fixo por nome, sem diferenciar caixa.
+fn guid_de_grupo(nome: &str) -> String {
+    let h = lastro_core::pacote::resumo(&nome.to_lowercase(), "grupo", "");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 struct Ambiente {
@@ -162,6 +185,27 @@ async fn ambiente_com(cofre_url: Option<&str>) -> Ambiente {
         grupo_acesso: "equipe".into(),
         grupo_admin: "equipe-admin".into(),
     }));
+    // Como na instalação: o vínculo do grupo de administradores nasce pendente e é confirmado.
+    crate::permissoes::preparar_administradores(&estado)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE equipe_ad SET guid = $1::uuid WHERE nome = 'equipe-admin'")
+        .bind(guid_de_grupo("equipe-admin"))
+        .execute(&raiz)
+        .await
+        .unwrap();
+    // As equipes que a conversão criaria dos grupos em uso, já confirmadas.
+    for nome in ["equipe", "rede", "outros"] {
+        sqlx::query(
+            "WITH e AS (INSERT INTO equipes (nome) VALUES ($1) RETURNING id)
+             INSERT INTO equipe_ad (equipe_id, nome, guid) SELECT id, $1, $2::uuid FROM e",
+        )
+        .bind(nome)
+        .bind(guid_de_grupo(nome))
+        .execute(&raiz)
+        .await
+        .unwrap();
+    }
     let app = crate::app(estado.clone(), &dir);
     Ambiente {
         app,
@@ -376,6 +420,7 @@ async fn sessao_entrar_quem_sou_e_sair() {
         Some(StatusCode::SERVICE_UNAVAILABLE)
     );
     let local = Cliente::local(&a).await;
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
     assert_eq!(local.get("/sessao").await["tipo"], "local");
     let alertas: i64 = sqlx::query_scalar("SELECT count(*) FROM auditoria WHERE acao = 'sessao.local' AND detalhes->>'alerta' = 'true'")
         .fetch_one(&a.raiz)
@@ -550,6 +595,7 @@ async fn documentos_editar_conflito_diff_restaurar_arquivar() {
     }
 
     let local = Cliente::local(&a).await;
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
     let (_, canal_ia) = espaco_ia(&local, "robo").await;
     let h = json!({ "tipo": "doc", "canal_id": canal_ia, "titulo": "h", "conteudo": "c" });
     let (_, v, _) = local.pedir("POST", "/documentos", Some(h)).await;
@@ -640,6 +686,7 @@ async fn segredos_grupo_confirmacao_e_troca() {
     let ana = Cliente::ad(&a, "ana").await;
     let beto = Cliente::ad(&a, "beto").await;
     let chefe = Cliente::ad(&a, "chefe").await;
+    assert_eq!(chefe.confirmar("senha-chefe").await, 204);
 
     let corpo = json!({ "rotulo": "sw", "tipo": "senha", "grupo_leitura": "rede", "valor": "Valor-Secreto-1" });
     assert_eq!(beto.status("POST", "/segredos", corpo.clone()).await, 403);
@@ -729,6 +776,7 @@ async fn segredos_grupo_confirmacao_e_troca() {
     a.ad.fora.store(true, Ordering::SeqCst);
     let local = Cliente::local(&a).await;
     assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
     assert_eq!(local.revelar(&id).await.0, 200);
 
     let feed = ana.get("/feed").await;
@@ -767,11 +815,17 @@ async fn cofre_fora_da_503_e_o_resto_funciona() {
     assert_eq!(ana.status("POST", "/segredos", corpo).await, 503);
     assert_eq!(ana.confirmar("senha-ana").await, 204);
     // Linha criada como se o cofre tivesse caído depois do cadastro.
-    sqlx::query("INSERT INTO segredos (id, rotulo, tipo, caminho_cofre, grupo_leitura, criado_por, alterado_por)
-                 SELECT 'aaaaaaaa', 'r', 't', 'aaaaaaaa', 'rede', id, id FROM usuarios WHERE login = 'ana'")
+    sqlx::query("INSERT INTO segredos (id, rotulo, tipo, caminho_cofre, grupo_leitura, criado_por, alterado_por, responsavel_id)
+                 SELECT 'aaaaaaaa', 'r', 't', 'aaaaaaaa', 'rede', id, id, id FROM usuarios WHERE login = 'ana'")
         .execute(&a.raiz)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO reveladores (segredo_id, usuario_id) SELECT id, responsavel_id FROM segredos",
+    )
+    .execute(&a.raiz)
+    .await
+    .unwrap();
     assert_eq!(ana.revelar("aaaaaaaa").await.0, 503);
     assert_eq!(
         ana.status(
@@ -794,6 +848,7 @@ async fn autor_desativado_pelo_ad() {
     let ana = Cliente::ad(&a, "ana").await;
     let beto = Cliente::ad(&a, "beto").await;
     let chefe = Cliente::ad(&a, "chefe").await;
+    assert_eq!(chefe.confirmar("senha-chefe").await, 204);
     let id = ana.doc("t", "c").await;
     let segredo = ana.segredo("rede", "Valor-Secreto-1").await;
     ana.confirmar("senha-ana").await;
@@ -887,10 +942,14 @@ async fn auditoria_so_para_administradores() {
     let ana = Cliente::ad(&a, "ana").await;
     assert_eq!(ana.pedir("GET", "/auditoria", None).await.0, 403);
     let chefe = Cliente::ad(&a, "chefe").await;
+    assert_eq!(chefe.confirmar("senha-chefe").await, 204);
     let v = chefe.get("/auditoria?acao=sessao.entrou").await;
     assert_eq!(v["itens"].as_array().unwrap().len(), 2);
     let v = chefe
-        .get(&format!("/auditoria?antes={}", v["itens"][0]["seq"]))
+        .get(&format!(
+            "/auditoria?acao=sessao.entrou&antes={}",
+            v["itens"][0]["seq"]
+        ))
         .await;
     assert_eq!(v["itens"].as_array().unwrap().len(), 1);
 }
@@ -1053,8 +1112,13 @@ async fn config_e_publica_e_so_diz_o_que_esta_ligado() {
 }
 
 /// Cria grupo ou canal pela API e devolve o id.
-async fn criar(quem: &Cliente, rota: &str, corpo: Value) -> i64 {
-    let (status, v, _) = quem.pedir("POST", rota, Some(corpo)).await;
+async fn criar(quem: &Cliente, rota: &str, mut corpo: Value) -> i64 {
+    let (mut status, mut v, _) = quem.pedir("POST", rota, Some(corpo.clone())).await;
+    // Criar com "quem vê" mostra quem passa a ver e pede para confirmar.
+    if status == 409 {
+        corpo["previa"] = v["previa"]["previa"].clone();
+        (status, v, _) = quem.pedir("POST", rota, Some(corpo)).await;
+    }
     assert_eq!(status, 201, "{rota}: {v}");
     v["id"].as_i64().unwrap()
 }
@@ -1064,6 +1128,7 @@ async fn criar(quem: &Cliente, rota: &str, corpo: Value) -> i64 {
 async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
     let a = ambiente().await;
     let local = Cliente::local(&a).await;
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
     let ana = Cliente::ad(&a, "ana").await; // grupos equipe e rede
 
     let fechada = criar(
@@ -1095,7 +1160,8 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
     let mut docs = Vec::new();
     for canal in [herda, proprio] {
         let corpo = json!({ "tipo": "registro", "canal_id": canal, "titulo": format!("isca titulo {canal}"),
-            "conteudo": "isca no texto\nSenha: ||Valor-isca-9999||", "resumo": "isca motivo" });
+            "conteudo": "isca no texto\nSenha: ||Valor-isca-9999||", "resumo": "isca motivo",
+            "grupo_segredo": "rede" });
         let (status, v, _) = ana.pedir("POST", "/documentos", Some(corpo)).await;
         assert_eq!(status, 201, "{v}");
         let id = v["id"].as_i64().unwrap();
@@ -1126,7 +1192,8 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
     }
 
     let beto = Cliente::ad(&a, "beto").await;
-    let chefe = Cliente::ad(&a, "chefe").await; // administrador fora do grupo
+    let chefe = Cliente::ad(&a, "chefe").await;
+    assert_eq!(chefe.confirmar("senha-chefe").await, 204); // administrador fora do grupo
     sqlx::query(
         "SELECT definir_usuario_ativo(id, false, 'teste') FROM usuarios WHERE login = 'ana'",
     )
@@ -1303,6 +1370,65 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
             true,
         );
     }
+    // Permissões: quem está fora do canal não lê nem muda as listas dele. Onde o Administrador
+    // pode por contrato (contas, papéis, equipes, quem revela), o alvo não existe.
+    for (metodo, rota, caminho) in [
+        (
+            "get",
+            "/categorias/{id}/acessos",
+            format!("/categorias/{fechada}/acessos"),
+        ),
+        (
+            "put",
+            "/categorias/{id}/acessos",
+            format!("/categorias/{fechada}/acessos"),
+        ),
+        (
+            "get",
+            "/canais/{id}/acessos",
+            format!("/canais/{proprio}/acessos"),
+        ),
+        (
+            "put",
+            "/canais/{id}/acessos",
+            format!("/canais/{proprio}/acessos"),
+        ),
+    ] {
+        let corpo = (metodo == "put").then(|| json!({ "itens": [] }));
+        caso(metodo, rota, caminho, corpo, true);
+    }
+    for (metodo, rota, corpo) in [
+        ("post", "/contas", json!({ "login": "ana", "nome": "" })),
+        ("post", "/contas/{id}/senha", json!({})),
+        ("put", "/contas/{id}/ativa", json!({ "ativa": false })),
+        ("get", "/equipes", Value::Null),
+        ("post", "/equipes", json!({ "nome": "" })),
+        (
+            "put",
+            "/equipes/{id}",
+            json!({ "membros": [], "responsaveis": [] }),
+        ),
+        ("delete", "/equipes/{id}", Value::Null),
+        ("get", "/papeis", Value::Null),
+        ("post", "/papeis", json!({ "nome": "", "poderes": [] })),
+        ("put", "/papeis/{id}", json!({ "nome": "x", "poderes": [] })),
+        ("get", "/auditoria/pessoas", Value::Null),
+        ("get", "/auditoria/sistema", Value::Null),
+        ("get", "/auditoria/integridade", Value::Null),
+        ("post", "/auditoria/csv", json!({})),
+        ("get", "/avisos", Value::Null),
+        ("get", "/ad/grupos/{id}", Value::Null),
+        ("get", "/segredos/{id}/reveladores", Value::Null),
+        (
+            "put",
+            "/segredos/{id}/reveladores",
+            json!({ "usuarios": [], "equipes": [] }),
+        ),
+    ] {
+        let corpo = (metodo != "get").then_some(corpo);
+        caso(metodo, rota, rota.replace("{id}", "999999"), corpo, false);
+    }
+
     // Cadastrar um valor que só existe no canal restrito conta que existe, sem dizer onde.
     caso(
         "post",
@@ -1340,8 +1466,9 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
             let resposta = v.to_string().to_lowercase();
             assert!(!resposta.contains("isca"), "{metodo} {caminho}: {resposta}");
             if *alvo {
+                // 428 vem antes de olhar o alvo: igual para o que existe e o que não existe.
                 assert!(
-                    matches!(status.as_u16(), 403 | 404),
+                    matches!(status.as_u16(), 403 | 404 | 428),
                     "{metodo} {caminho}: {status}"
                 );
             }
@@ -1559,6 +1686,7 @@ async fn sem_cofre_o_salvamento_com_senha_e_recusado() {
 async fn informacoes_do_canal_em_ordem_de_criacao_e_mover() {
     let a = ambiente().await;
     let local = Cliente::local(&a).await;
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
     let ana = Cliente::ad(&a, "ana").await;
     let primeiro = ana.doc("z primeiro", "um").await;
     let segundo = ana.doc("a segundo", "dois\ncom quebra").await;
@@ -1637,6 +1765,30 @@ async fn informacoes_do_canal_em_ordem_de_criacao_e_mover() {
         auditadas,
         ["canal.alterado", "canal.criado", "documento.movido"]
     );
+}
+
+/// Outra API sobre o mesmo banco, com o cofre noutro endereço.
+fn com_cofre(a: &Ambiente, url: &str) -> Ambiente {
+    let credencial = std::env::temp_dir().join(format!("credencial-{}", std::process::id()));
+    std::fs::write(&credencial, "credencial").unwrap();
+    let estado = Arc::new(Estado::novo(Config {
+        pool: a.estado.cfg.pool.clone(),
+        cofre: Cofre::novo(url, credencial.clone(), credencial),
+        diretorio: None,
+        local: a.estado.cfg.local.as_ref().map(|c| ContaLocal {
+            login: c.login.clone(),
+            hash: c.hash.clone(),
+        }),
+        chave_hmac: a.estado.cfg.chave_hmac.clone(),
+        grupo_acesso: "equipe".into(),
+        grupo_admin: "equipe-admin".into(),
+    }));
+    Ambiente {
+        app: crate::app(estado.clone(), &std::env::temp_dir()),
+        estado,
+        ad: a.ad.clone(),
+        raiz: a.raiz.clone(),
+    }
 }
 
 /// Outra API sobre o mesmo banco, como depois de `infra/conta-local.sh` reiniciar o serviço.
@@ -1778,11 +1930,14 @@ async fn espaco_ia(admin: &Cliente, canal: &str) -> (i64, i64) {
 #[ignore = "precisa de testes/api.sh"]
 async fn espaco_ia_so_para_administradores() {
     let a = ambiente().await;
-    let chefe = Cliente::ad(&a, "chefe").await; // administrador fora de "rede"
+    let chefe = Cliente::ad(&a, "chefe").await;
+    assert_eq!(chefe.confirmar("senha-chefe").await, 204); // administrador fora de "rede"
     let ana = Cliente::ad(&a, "ana").await;
     let beto = Cliente::ad(&a, "beto").await;
     let restrito = json!({ "categoria_id": 1, "nome": "so-rede", "grupo_leitura": "rede" });
-    let restrito = criar(&Cliente::local(&a).await, "/canais", restrito).await;
+    let local = Cliente::local(&a).await;
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
+    let restrito = criar(&local, "/canais", restrito).await;
 
     // Mesmo nome nos dois espaços pode; repetido no mesmo não.
     let geral = json!({ "nome": "Geral", "espaco": "ia", "grupo_leitura": null });
@@ -1848,7 +2003,7 @@ async fn espaco_ia_so_para_administradores() {
     assert_eq!(status, 201, "{v}");
     let id = v["id"].as_i64().unwrap();
     let segredos = chefe.get("/segredos").await;
-    assert_eq!(segredos["itens"][0]["grupo_leitura"], "equipe-admin");
+    assert_eq!(segredos["itens"][0]["grupo_leitura"], "Administradores");
     // Senha nova numa edição segue a mesma regra, sem perguntar quem vê.
     let corpo = json!({ "base_numero": 1, "titulo": "Rascunho da IA",
         "conteudo": "PIN: ||Outro-da-ia-2026||" });
@@ -1861,7 +2016,7 @@ async fn espaco_ia_so_para_administradores() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|s| s["grupo_leitura"] == "equipe-admin"),
+            .all(|s| s["grupo_leitura"] == "Administradores"),
         "{segredos}"
     );
 
@@ -1882,7 +2037,7 @@ async fn espaco_ia_so_para_administradores() {
     // A lista de pessoas marca os administradores, só para administrador.
     let pessoas = chefe.get("/usuarios").await;
     for p in pessoas["itens"].as_array().unwrap() {
-        let admin = matches!(p["login"].as_str(), Some("chefe" | "local"));
+        let admin = p["login"] == "chefe";
         assert_eq!(p["administrador"], admin, "{p}");
     }
     assert!(
@@ -1896,10 +2051,11 @@ async fn espaco_ia_so_para_administradores() {
     let mover = format!("/documentos/{id}/canal");
     let doc = format!("/documentos/{id}");
     assert_eq!(beto.pedir("GET", &doc, None).await.0, 404);
-    assert_eq!(
-        chefe.status("PUT", &mover, json!({ "canal_id": 1 })).await,
-        204
-    );
+    let mut corpo = json!({ "canal_id": 1 });
+    let (status, v, _) = chefe.pedir("PUT", &mover, Some(corpo.clone())).await;
+    assert_eq!(status, 409, "{v}");
+    corpo["previa"] = v["previa"]["previa"].clone();
+    assert_eq!(chefe.status("PUT", &mover, corpo).await, 204);
     assert_eq!(beto.get(&format!("{doc}/revisoes/1")).await["numero"], 1);
     assert!(beto.get(&doc).await.get("estado_revisao").is_none());
     let estado = || async {
@@ -1919,14 +2075,13 @@ async fn espaco_ia_so_para_administradores() {
             .get("/segredos")
             .await
             .to_string()
-            .contains("equipe-admin")
+            .contains("Administradores")
     );
-    assert_eq!(
-        chefe
-            .status("PUT", &mover, json!({ "canal_id": canal }))
-            .await,
-        204
-    );
+    let mut corpo = json!({ "canal_id": canal });
+    let (status, v, _) = chefe.pedir("PUT", &mover, Some(corpo.clone())).await;
+    assert_eq!(status, 409, "{v}");
+    corpo["previa"] = v["previa"]["previa"].clone();
+    assert_eq!(chefe.status("PUT", &mover, corpo).await, 204);
     assert_eq!(beto.pedir("GET", &doc, None).await.0, 404);
     assert_eq!(estado().await, "nao_revisado");
 
@@ -1949,9 +2104,79 @@ async fn espaco_ia_so_para_administradores() {
             .contains("\"espaco\":\"ia\"")
     );
     let marca: bool =
-        sqlx::query_scalar("SELECT administrador FROM usuarios WHERE login = 'chefe'")
+        sqlx::query_scalar("SELECT administrador(id) FROM usuarios WHERE login = 'chefe'")
             .fetch_one(&a.raiz)
             .await
             .unwrap();
     assert!(!marca);
 }
+
+/// Conta local comum gravada direto no banco (a API de contas vem depois).
+async fn conta_comum(a: &Ambiente, login: &str) -> i64 {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO usuarios (login, nome, tipo) VALUES ($1, $1, 'local') RETURNING id",
+    )
+    .bind(login)
+    .fetch_one(&a.raiz)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO senhas_contas (usuario_id, hash) VALUES ($1, $2)")
+        .bind(id)
+        .bind(crate::sessao::hash_senha(SENHA_LOCAL).unwrap())
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn segunda_conta_local_nao_ve_nada_restrito() {
+    let a = ambiente().await;
+    let local = Cliente::local(&a).await;
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
+    let restrito = json!({ "categoria_id": 1, "nome": "so-rede", "grupo_leitura": "rede" });
+    let canal = criar(&local, "/canais", restrito).await;
+    let corpo = json!({ "tipo": "doc", "canal_id": canal, "titulo": "Isca da rede",
+        "conteudo": "Senha: ||Valor-isca-2026||", "grupo_segredo": "rede" });
+    assert_eq!(local.status("POST", "/documentos", corpo).await, 201);
+    let ia = json!({ "nome": "Isca IA", "espaco": "ia", "grupo_leitura": null });
+    criar(&local, "/categorias", ia).await;
+
+    conta_comum(&a, "comum").await;
+    let comum = Cliente::entrar(&a, "/sessao/local", "comum", SENHA_LOCAL)
+        .await
+        .unwrap();
+    let eu = comum.get("/sessao").await;
+    assert_eq!(eu["admin"], false, "{eu}");
+    for rota in [
+        "/canais",
+        "/documentos",
+        "/documentos?q=isca",
+        "/feed",
+        "/segredos",
+        "/usuarios",
+    ] {
+        let v = comum.get(rota).await.to_string().to_lowercase();
+        assert!(!v.contains("isca") && !v.contains("so-rede"), "{rota}: {v}");
+    }
+    assert_eq!(
+        comum
+            .status("GET", &format!("/canais/{canal}/informacoes"), Value::Null)
+            .await,
+        404
+    );
+    let (status, ..) = comum.pedir("GET", "/auditoria", None).await;
+    assert_eq!(status, 403);
+    // A emergência continua vendo tudo.
+    assert!(local.get("/canais").await.to_string().contains("so-rede"));
+}
+
+#[path = "testes_permissoes.rs"]
+mod permissoes;
+
+#[path = "testes_registros.rs"]
+mod registros;
+
+#[path = "testes_telas.rs"]
+mod telas;

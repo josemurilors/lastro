@@ -27,9 +27,17 @@ pub enum Erro {
     /// 422: canal aberto, a pessoa precisa dizer quem vê a senha.
     EscolherGrupo,
     MuitasTentativas,
+    /// 409: mudança que abre ou fecha acesso; devolve quem ganha, quem perde e o código a repetir.
+    Previa(Value),
     Indisponivel(&'static str),
     Interno(String),
+    /// Deadlock ou falha de serialização: o banco desfez tudo; o pedido roda mais uma vez.
+    Disputa(String),
 }
+
+/// Marca na resposta que o pedido pode ser repetido.
+#[derive(Clone)]
+pub struct Repetir;
 
 impl IntoResponse for Erro {
     fn into_response(self) -> Response {
@@ -39,6 +47,10 @@ impl IntoResponse for Erro {
             Erro::NaoEncontrado => (StatusCode::NOT_FOUND, "não encontrado"),
             Erro::Conflito(atual) => {
                 let corpo = json!({ "erro": "o documento mudou", "atual": atual });
+                return (StatusCode::CONFLICT, Json(corpo)).into_response();
+            }
+            Erro::Previa(efeito) => {
+                let corpo = json!({ "erro": "confirme quem ganha e quem perde", "previa": efeito });
                 return (StatusCode::CONFLICT, Json(corpo)).into_response();
             }
             Erro::PedidoInvalido => (StatusCode::BAD_REQUEST, "pedido inválido"),
@@ -59,6 +71,13 @@ impl IntoResponse for Erro {
             Erro::ConfirmarSenha => (StatusCode::PRECONDITION_REQUIRED, "confirme sua senha"),
             Erro::MuitasTentativas => (StatusCode::TOO_MANY_REQUESTS, "muitas tentativas, aguarde"),
             Erro::Indisponivel(m) => (StatusCode::SERVICE_UNAVAILABLE, *m),
+            Erro::Disputa(detalhe) => {
+                eprintln!("disputa no banco: {detalhe}");
+                let corpo = Json(json!({ "erro": "erro interno" }));
+                let mut r = (StatusCode::INTERNAL_SERVER_ERROR, corpo).into_response();
+                r.extensions_mut().insert(Repetir);
+                return r;
+            }
             Erro::Interno(detalhe) => {
                 eprintln!("erro interno: {detalhe}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "erro interno")
@@ -78,6 +97,7 @@ impl From<sqlx::Error> for Erro {
         match codigo(&e).as_deref() {
             Some("DT403") => Erro::Proibido,
             Some("DT404") => Erro::NaoEncontrado,
+            Some("40001" | "40P01") => Erro::Disputa(e.to_string()),
             _ => Erro::Interno(e.to_string()),
         }
     }

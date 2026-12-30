@@ -18,10 +18,27 @@ const REGRAS: Record<string, Regra> = {
 
 /** Troca da senha da conta local. As senhas ficam só nos campos: nada em URL, estado ou armazenamento. */
 export function TrocarSenha({ fechar }: { fechar: () => void }) {
+  const [trocada, setTrocada] = useState(false)
+  return (
+    <Dialogo titulo="Trocar senha" fechar={fechar}>
+      {trocada ? (
+        <>
+          <Aviso>Senha trocada. As outras sessões desta conta foram encerradas.</Aviso>
+          <div className="acoes">
+            <button type="button" className="principal" autoFocus onClick={fechar}>Fechar</button>
+          </div>
+        </>
+      ) : (
+        <FormSenha feito={() => setTrocada(true)} cancelar={fechar} />
+      )}
+    </Dialogo>
+  )
+}
+
+export function FormSenha({ rotulo, feito, cancelar }: { rotulo?: string; feito: () => void; cancelar: () => void }) {
   const campos = useCampos(REGRAS)
   const [falha, setFalha] = useState<unknown>()
   const [enviando, setEnviando] = useState(false)
-  const [trocada, setTrocada] = useState(false)
 
   async function salvar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -31,7 +48,7 @@ export function TrocarSenha({ fechar }: { fechar: () => void }) {
     setFalha(undefined)
     try {
       await api('POST', '/sessao/senha', { atual: v.get('atual'), nova: v.get('nova') })
-      setTrocada(true)
+      feito()
     } catch (x) {
       const campo = x instanceof ErroApi && x.status === 422 ? CAMPOS.find((c) => c.nome === x.corpo.campo) : undefined
       if (x instanceof ErroApi && campo) {
@@ -43,26 +60,15 @@ export function TrocarSenha({ fechar }: { fechar: () => void }) {
   }
 
   return (
-    <Dialogo titulo="Trocar senha" fechar={fechar}>
-      {trocada ? (
-        <>
-          <Aviso>Senha trocada. As outras sessões desta conta foram encerradas.</Aviso>
-          <div className="acoes">
-            <button type="button" className="principal" autoFocus onClick={fechar}>Fechar</button>
-          </div>
-        </>
-      ) : (
-        <form noValidate onSubmit={salvar}>
-          {CAMPOS.map((c) => (
-            <Campo key={c.nome} campos={campos} rotulo={c.rotulo} id={`senha-${c.nome}`} name={c.nome} type="password" autoComplete={c.auto} autoFocus={c.nome === 'atual'} dica={'dica' in c ? c.dica : undefined} />
-          ))}
-          {!!falha && <Falha erro={falha} />}
-          <div className="acoes">
-            <Envio className="principal" ocupado={enviando} fazendo="Trocando…">Trocar senha</Envio>
-            <button type="button" onClick={fechar}>Cancelar</button>
-          </div>
-        </form>
-      )}
-    </Dialogo>
+    <form noValidate onSubmit={salvar}>
+      {CAMPOS.map((c) => (
+        <Campo key={c.nome} campos={campos} rotulo={c.nome === 'atual' && rotulo ? rotulo : c.rotulo} id={`senha-${c.nome}`} name={c.nome} type="password" autoComplete={c.auto} autoFocus={c.nome === 'atual'} dica={'dica' in c ? c.dica : undefined} />
+      ))}
+      {!!falha && <Falha erro={falha} />}
+      <div className="acoes">
+        <Envio className="principal" ocupado={enviando} fazendo="Trocando…">Trocar senha</Envio>
+        <button type="button" onClick={cancelar}>Cancelar</button>
+      </div>
+    </form>
   )
 }

@@ -3,7 +3,7 @@ import { type ErroApi } from './api'
 import { type Bloco, serializar } from './blocos'
 
 export type BlocoEd = Bloco & { k: number }
-export type Rascunho = { titulo: string; blocos: BlocoEd[]; resumo: string; base: number; original: string; grupo: string; cauda: string }
+export type Rascunho = { titulo: string; blocos: BlocoEd[]; resumo: string; base: number; original: string; grupo: number | string; cauda: string }
 
 /** Editores abertos ou deixados para depois, por `doc:id` ou `novo:canal`. */
 export const rascunhos = new Map<string, Rascunho>()

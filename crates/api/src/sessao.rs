@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    acesso::Visao,
     erro::{Corpo, Erro, codigo},
     estado::{ContaLocal, Estado},
     ldap::{ErroAd, Pessoa},
@@ -36,15 +37,17 @@ pub struct Sessao {
     pub usuario: i64,
     pub login: String,
     pub nome: String,
-    /// `None` é a conta local.
+    /// Identificador do AD. Ausente não diz nada sobre o que a pessoa pode.
     pub guid: Option<String>,
+    /// A conta de `infra/conta-local.sh`: a única que vê tudo sem permissão dada.
+    pub emergencia: bool,
     pub grupos: Vec<String>,
     pub csrf: String,
     expira: Instant,
     confirmado_ate: Option<Instant>,
 }
 
-pub(crate) fn contem(grupos: &[String], grupo: &str) -> bool {
+fn contem(grupos: &[String], grupo: &str) -> bool {
     !grupo.is_empty()
         && grupos
             .iter()
@@ -52,28 +55,41 @@ pub(crate) fn contem(grupos: &[String], grupo: &str) -> bool {
 }
 
 impl Sessao {
-    /// A conta local é a de emergência: passa em qualquer checagem de grupo.
-    pub fn pertence(&self, grupo: &str) -> bool {
-        self.guid.is_none() || contem(&self.grupos, grupo)
-    }
-
-    pub fn admin(&self, estado: &Estado) -> bool {
-        self.pertence(&estado.cfg.grupo_admin)
-    }
-
     pub fn confirmado(&self) -> bool {
         self.confirmado_ate.is_some_and(|ate| Instant::now() < ate)
     }
 
-    fn descrever(&self, estado: &Estado) -> Value {
-        json!({
+    /// O que a tela precisa saber de quem entrou. Os poderes são lidos agora, do banco.
+    async fn descrever(&self, estado: &Estado) -> Result<Value, Erro> {
+        let v = Visao::de(estado, self).await?;
+        let (provisoria, refeita_por): (bool, Option<String>) = sqlx::query_as(
+            "SELECT coalesce(s.vence_em IS NOT NULL, false), r.nome FROM usuarios u
+             LEFT JOIN senhas_contas s ON s.usuario_id = u.id
+             LEFT JOIN usuarios r ON r.id = s.refeita_por WHERE u.id = $1",
+        )
+        .bind(self.usuario)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
+        // Nomes das equipes: é com eles que as telas escolhem quem vê.
+        let grupos: Vec<String> = sqlx::query_scalar(
+            "SELECT nome FROM equipes WHERE id IN (SELECT equipes_de($1)) ORDER BY lower(nome)",
+        )
+        .bind(self.usuario)
+        .fetch_all(&estado.cfg.pool)
+        .await?;
+        Ok(json!({
+            "id": self.usuario,
+            "emergencia": self.emergencia,
             "login": self.login,
             "nome": self.nome,
             "tipo": if self.guid.is_none() { "local" } else { "pessoa" },
-            "grupos": self.grupos,
-            "admin": self.admin(estado),
+            "grupos": grupos,
+            "admin": v.administrador,
+            "poderes": v.poderes,
+            "provisoria": provisoria,
+            "senha_refeita_por": refeita_por,
             "csrf": self.csrf,
-        })
+        }))
     }
 }
 
@@ -121,13 +137,20 @@ impl FromRequestParts<Arc<Estado>> for Autenticado {
         {
             return Err(Erro::Proibido);
         }
-        let ativo: bool = sqlx::query_scalar("SELECT ativo FROM usuarios WHERE id = $1")
-            .bind(sessao.usuario)
-            .fetch_one(&estado.cfg.pool)
-            .await?;
+        let (ativo, provisoria): (bool, bool) = sqlx::query_as(
+            "SELECT u.ativo, coalesce(s.vence_em IS NOT NULL, false) FROM usuarios u
+             LEFT JOIN senhas_contas s ON s.usuario_id = u.id WHERE u.id = $1",
+        )
+        .bind(sessao.usuario)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
         if !ativo {
             derrubar(estado, sessao.usuario);
             return Err(Erro::NaoAutenticado);
+        }
+        // A senha inicial só serve para escolher outra.
+        if provisoria && !partes.uri.path().starts_with("/sessao") {
+            return Err(Erro::Proibido);
         }
         Ok(Autenticado { token, sessao })
     }
@@ -157,18 +180,22 @@ pub fn atualizar_grupos(estado: &Estado, usuario: i64, grupos: &[String]) {
     }
 }
 
-/// Conta a tentativa antes de conferir a senha, para pedidos simultâneos não passarem juntos.
-/// Devolve as chaves para `acertou`.
-fn tentar(estado: &Estado, cabecalhos: &HeaderMap, login: &str) -> Result<[String; 2], Erro> {
-    // O Caddy acrescenta o endereço real no fim e descarta o que o cliente mandou.
-    let endereco = cabecalhos
+/// Endereço de quem pede. O Caddy acrescenta o real no fim e descarta o que o cliente mandou.
+fn origem(cabecalhos: &HeaderMap) -> String {
+    let todos = cabecalhos
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok());
-    let endereco = endereco
+    todos
         .and_then(|v| v.rsplit(',').next())
         .unwrap_or("-")
         .trim()
-        .to_string();
+        .to_string()
+}
+
+/// Conta a tentativa antes de conferir a senha, para pedidos simultâneos não passarem juntos.
+/// Devolve as chaves para `acertou`.
+fn tentar(estado: &Estado, cabecalhos: &HeaderMap, login: &str) -> Result<[String; 2], Erro> {
+    let endereco = origem(cabecalhos);
     let chaves = [format!("{endereco} {}", login.to_lowercase()), endereco];
     let agora = Instant::now();
     let mut mapa = estado.tentativas.lock().unwrap();
@@ -232,6 +259,14 @@ async fn hash_vigente(estado: &Estado, conta: &ContaLocal) -> Result<String, Err
     Ok(trocado.unwrap_or_else(|| conta.hash.clone()))
 }
 
+async fn hash_da_conta(estado: &Estado, usuario: i64) -> Result<String, Erro> {
+    let hash = sqlx::query_scalar("SELECT hash FROM senhas_contas WHERE usuario_id = $1")
+        .bind(usuario)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
+    Ok(hash)
+}
+
 #[derive(Deserialize)]
 pub struct Credenciais {
     login: String,
@@ -264,7 +299,7 @@ pub(crate) async fn auditar(
 }
 
 /// Audita sem gravar o que foi digitado: num login desconhecido pode ter vindo uma senha.
-async fn falhou(estado: &Estado, login: &str) -> Result<Erro, Erro> {
+async fn falhou(estado: &Estado, cabecalhos: &HeaderMap, login: &str) -> Result<Erro, Erro> {
     let conhecido: Option<i64> =
         sqlx::query_scalar("SELECT id FROM usuarios WHERE ativo AND lower(login) = lower($1)")
             .bind(login)
@@ -274,58 +309,90 @@ async fn falhou(estado: &Estado, login: &str) -> Result<Erro, Erro> {
         estado,
         conhecido,
         "sessao.falhou",
-        json!({ "conhecido": conhecido.is_some() }),
+        json!({ "conhecido": conhecido.is_some(), "origem": origem(cabecalhos) }),
     )
     .await?;
     Ok(Erro::NaoAutenticado)
 }
 
-fn abrir(
+/// Como a pessoa entrou.
+enum Origem {
+    Local { emergencia: bool },
+    Ad { guid: String, grupos: Vec<String> },
+}
+
+async fn abrir(
     estado: &Estado,
     cabecalhos: &HeaderMap,
     usuario: i64,
     login: String,
     nome: String,
-    guid: Option<String>,
-    grupos: Vec<String>,
-) -> Response {
+    origem: Origem,
+    // Conta local: o hash que acabou de conferir.
+    conferido: Option<&str>,
+) -> Result<Response, Erro> {
+    let (guid, grupos, emergencia) = match origem {
+        Origem::Local { emergencia } => (None, Vec::new(), emergencia),
+        Origem::Ad { guid, grupos } => (Some(guid), grupos, false),
+    };
     let token = aleatorio();
     let sessao = Sessao {
         usuario,
         login,
         nome,
         guid,
+        emergencia,
         grupos,
         csrf: aleatorio(),
         expira: Instant::now() + DURACAO,
         confirmado_ate: None,
     };
-    let corpo = sessao.descrever(estado);
-    let mut sessoes = estado.sessoes.lock().unwrap();
-    let agora = Instant::now();
-    sessoes.retain(|_, s| agora < s.expira);
-    if let Some(anterior) = token_do_cookie(cabecalhos) {
-        sessoes.remove(&anterior);
+    let corpo = sessao.descrever(estado).await?;
+    let anterior = token_do_cookie(cabecalhos);
+    {
+        let mut sessoes = estado.sessoes.lock().unwrap();
+        let agora = Instant::now();
+        sessoes.retain(|_, s| agora < s.expira);
+        if let Some(anterior) = anterior {
+            sessoes.remove(&anterior);
+        }
+        sessoes.insert(token.clone(), sessao);
     }
-    sessoes.insert(token.clone(), sessao);
+    // Com a sessão já na lista: se a senha foi trocada ou refeita enquanto a antiga era conferida,
+    // ou quem trocou a derruba, ou esta leitura já vê o hash novo.
+    if let Some(conferido) = conferido {
+        let vigente = match &estado.cfg.local {
+            Some(conta) if emergencia => hash_vigente(estado, conta).await?,
+            _ => hash_da_conta(estado, usuario).await?,
+        };
+        if vigente != conferido {
+            estado.sessoes.lock().unwrap().remove(&token);
+            return Err(Erro::NaoAutenticado);
+        }
+    }
     let cookie = format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict");
-    ([(header::SET_COOKIE, cookie)], Json(corpo)).into_response()
+    Ok(([(header::SET_COOKIE, cookie)], Json(corpo)).into_response())
 }
 
 async fn gravar_pessoa(estado: &Estado, p: &Pessoa) -> Result<(i64, bool), sqlx::Error> {
-    sqlx::query_as(
-        "INSERT INTO usuarios (guid_ad, login, nome, tipo, administrador)
-         VALUES ($1::uuid, $2, $3, 'pessoa', $4)
+    let mut tx = estado.cfg.pool.begin().await?;
+    crate::fila::entre_mudancas(&mut tx).await?;
+    let gravada = sqlx::query_as(
+        "INSERT INTO usuarios (guid_ad, login, nome, tipo, grupos_ad, conferido_em)
+         VALUES ($1::uuid, $2, $3, 'pessoa', $4::uuid[], now())
          ON CONFLICT (guid_ad) DO UPDATE
-         SET login = excluded.login, nome = excluded.nome, administrador = excluded.administrador
+         SET login = excluded.login, nome = excluded.nome, grupos_ad = excluded.grupos_ad,
+             conferido_em = excluded.conferido_em
          RETURNING id, ativo",
     )
     .bind(&p.guid)
     .bind(&p.login)
     .bind(&p.nome)
-    .bind(contem(&p.grupos, &estado.cfg.grupo_admin))
-    .fetch_one(&estado.cfg.pool)
-    .await
+    .bind(&p.grupos_guid)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(gravada)
 }
 
 pub async fn entrar(
@@ -342,7 +409,9 @@ pub async fn entrar(
     let chaves = tentar(&estado, &cabecalhos, &c.login)?;
     let pessoa = match diretorio.autenticar(&c.login, &c.senha).await {
         Ok(p) if contem(&p.grupos, &estado.cfg.grupo_acesso) => p,
-        Ok(_) | Err(ErroAd::Credenciais) => return Err(falhou(&estado, &c.login).await?),
+        Ok(_) | Err(ErroAd::Credenciais) => {
+            return Err(falhou(&estado, &cabecalhos, &c.login).await?);
+        }
         Err(ErroAd::Indisponivel(motivo)) => {
             acertou(&estado, chaves); // queda do AD não conta contra quem tenta
             eprintln!("AD indisponível: {motivo}");
@@ -361,21 +430,23 @@ pub async fn entrar(
         r => r?,
     };
     if !ativo {
-        sqlx::query("SELECT definir_usuario_ativo($1, true, 'entrou pelo AD')")
-            .bind(id)
-            .execute(&estado.cfg.pool)
-            .await?;
+        crate::fila::definir_ativo(&estado.cfg.pool, id, true, "entrou pelo AD").await?;
     }
     auditar(&estado, Some(id), "sessao.entrou", json!({})).await?;
-    Ok(abrir(
+    let origem = Origem::Ad {
+        guid: pessoa.guid,
+        grupos: pessoa.grupos,
+    };
+    abrir(
         &estado,
         &cabecalhos,
         id,
         pessoa.login,
         pessoa.nome,
-        Some(pessoa.guid),
-        pessoa.grupos,
-    ))
+        origem,
+        None,
+    )
+    .await
 }
 
 pub async fn entrar_local(
@@ -383,38 +454,55 @@ pub async fn entrar_local(
     cabecalhos: HeaderMap,
     Corpo(c): Corpo<Credenciais>,
 ) -> Result<Response, Erro> {
-    let Some(conta) = &estado.cfg.local else {
-        return Err(Erro::NaoAutenticado);
-    };
     if !c.plausiveis() {
         return Err(Erro::NaoAutenticado);
     }
     let chaves = tentar(&estado, &cabecalhos, &c.login)?;
-    // Confere o hash mesmo com login errado, para o tempo de resposta não mudar.
-    let senha_certa = conferir_hash(c.senha, hash_vigente(&estado, conta).await?).await?;
-    if !senha_certa || !c.login.eq_ignore_ascii_case(&conta.login) {
-        return Err(falhou(&estado, &c.login).await?);
-    }
-    let id = usuario_local(&estado, &conta.login).await?;
+    let emergencia = estado
+        .cfg
+        .local
+        .as_ref()
+        .filter(|conta| c.login.eq_ignore_ascii_case(&conta.login));
+    let comum: Option<(i64, String, String, String)> = match emergencia {
+        Some(_) => None,
+        None => sqlx::query_as(
+            "SELECT u.id, u.login, u.nome, s.hash FROM usuarios u JOIN senhas_contas s ON s.usuario_id = u.id
+             WHERE u.tipo = 'local' AND NOT u.emergencia AND u.ativo AND lower(u.login) = lower($1)
+               AND (s.vence_em IS NULL OR s.vence_em > now())",
+        )
+        .bind(&c.login)
+        .fetch_optional(&estado.cfg.pool)
+        .await?,
+    };
+    // Sempre há um hash para conferir, para o tempo de resposta não dizer se o login existe.
+    let hash = match (emergencia, &comum, &estado.cfg.local) {
+        (Some(conta), ..) => hash_vigente(&estado, conta).await?,
+        (None, Some(u), _) => u.3.clone(),
+        (None, None, Some(conta)) => conta.hash.clone(),
+        (None, None, None) => return Err(falhou(&estado, &cabecalhos, &c.login).await?),
+    };
+    let senha_certa = conferir_hash(c.senha, hash.clone()).await?;
+    let quem = match (emergencia, comum) {
+        (Some(conta), _) if senha_certa => {
+            let id = usuario_local(&estado, &conta.login).await?;
+            (id, conta.login.clone(), conta.login.clone(), true)
+        }
+        (None, Some((id, login, nome, _))) if senha_certa => (id, login, nome, false),
+        _ => return Err(falhou(&estado, &cabecalhos, &c.login).await?),
+    };
+    let (id, login, nome, emergencia) = quem;
     acertou(&estado, chaves);
-    auditar(&estado, Some(id), "sessao.local", json!({ "alerta": true })).await?;
-    let login = conta.login.clone();
-    Ok(abrir(
-        &estado,
-        &cabecalhos,
-        id,
-        login.clone(),
-        login,
-        None,
-        Vec::new(),
-    ))
+    let detalhes = json!({ "alerta": emergencia });
+    auditar(&estado, Some(id), "sessao.local", detalhes).await?;
+    let origem = Origem::Local { emergencia };
+    abrir(&estado, &cabecalhos, id, login, nome, origem, Some(&hash)).await
 }
 
 /// Cria ou atualiza o usuário da conta local; desativada não entra.
 async fn usuario_local(estado: &Estado, login: &str) -> Result<i64, Erro> {
     let (id, ativo): (i64, bool) = sqlx::query_as(
-        "INSERT INTO usuarios (login, nome, tipo) VALUES ($1, $1, 'local')
-         ON CONFLICT (tipo) WHERE tipo = 'local' DO UPDATE SET login = excluded.login, nome = excluded.nome
+        "INSERT INTO usuarios (login, nome, tipo, emergencia) VALUES ($1, $1, 'local', true)
+         ON CONFLICT (emergencia) WHERE emergencia DO UPDATE SET login = excluded.login, nome = excluded.nome
          RETURNING id, ativo",
     )
     .bind(login)
@@ -430,8 +518,26 @@ pub(crate) async fn autor_local(estado: &Estado) -> Result<i64, Erro> {
     usuario_local(estado, &conta.login).await
 }
 
-pub async fn quem_sou(State(estado): State<Arc<Estado>>, eu: Autenticado) -> Json<Value> {
-    Json(eu.sessao.descrever(&estado))
+/// Sessão da conta de emergência para a linha de comando, que não abre sessão no servidor.
+pub(crate) fn sessao_local(usuario: i64) -> Sessao {
+    Sessao {
+        usuario,
+        login: String::new(),
+        nome: String::new(),
+        guid: None,
+        emergencia: true,
+        grupos: Vec::new(),
+        csrf: String::new(),
+        expira: Instant::now() + DURACAO,
+        confirmado_ate: None,
+    }
+}
+
+pub async fn quem_sou(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+) -> Result<Json<Value>, Erro> {
+    Ok(Json(eu.sessao.descrever(&estado).await?))
 }
 
 #[derive(Deserialize)]
@@ -455,8 +561,11 @@ pub async fn confirmar(
     }
     let chaves = tentar(&estado, &cabecalhos, &c.login)?;
     let confere = match (&s.guid, &estado.cfg.local, &estado.cfg.diretorio) {
-        (None, Some(conta), _) => {
+        (None, Some(conta), _) if s.emergencia => {
             conferir_hash(c.senha, hash_vigente(&estado, conta).await?).await?
+        }
+        (None, ..) if !s.emergencia => {
+            conferir_hash(c.senha, hash_da_conta(&estado, s.usuario).await?).await?
         }
         (Some(guid), _, Some(diretorio)) => match diretorio.autenticar(&c.login, &c.senha).await {
             Ok(p) => &p.guid == guid,
@@ -470,7 +579,7 @@ pub async fn confirmar(
         _ => false,
     };
     if !confere {
-        return Err(falhou(&estado, &c.login).await?);
+        return Err(falhou(&estado, &cabecalhos, &c.login).await?);
     }
     acertou(&estado, chaves);
     if let Some(s) = estado.sessoes.lock().unwrap().get_mut(&eu.token) {
@@ -496,7 +605,12 @@ pub async fn trocar_senha(
     if eu.sessao.guid.is_some() {
         return Err(Erro::Invalido("a senha desta conta se troca no AD"));
     }
-    let conta = estado.cfg.local.as_ref().ok_or(Erro::NaoAutenticado)?;
+    // A emergência amarra a troca ao arquivo; as outras contas locais guardam só o hash.
+    let conta = match estado.cfg.local.as_ref() {
+        Some(conta) if eu.sessao.emergencia => Some(conta),
+        _ if eu.sessao.emergencia => return Err(Erro::NaoAutenticado),
+        _ => None,
+    };
     if t.nova.chars().count() < 12 || t.nova.len() > 1024 {
         return Err(Erro::Campo("nova", "use pelo menos 12 caracteres"));
     }
@@ -509,9 +623,12 @@ pub async fn trocar_senha(
         return Err(errada);
     }
     let chaves = tentar(&estado, &cabecalhos, &eu.sessao.login)?;
-    let anterior = hash_vigente(&estado, conta).await?;
+    let anterior = match conta {
+        Some(conta) => hash_vigente(&estado, conta).await?,
+        None => hash_da_conta(&estado, eu.sessao.usuario).await?,
+    };
     if !conferir_hash(t.atual, anterior.clone()).await? {
-        falhou(&estado, &eu.sessao.login).await?;
+        falhou(&estado, &cabecalhos, &eu.sessao.login).await?;
         return Err(errada);
     }
     acertou(&estado, chaves);
@@ -522,18 +639,25 @@ pub async fn trocar_senha(
         .map_err(Erro::Interno)?;
     let mut tx = estado.cfg.pool.begin().await?;
     // Só grava por cima da senha que acabou de ser conferida: duas trocas juntas não passam as duas.
-    let gravadas = sqlx::query(
-        "INSERT INTO senha_local AS s (arquivo, hash) VALUES (sha256(convert_to($1, 'UTF8')), $2)
-         ON CONFLICT (unica) DO UPDATE
-         SET arquivo = excluded.arquivo, hash = excluded.hash, trocada_em = now()
-         WHERE s.arquivo <> excluded.arquivo OR s.hash = $3",
-    )
-    .bind(impressao(conta))
-    .bind(novo)
-    .bind(anterior)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let gravar = match conta {
+        Some(conta) => sqlx::query(
+            "INSERT INTO senha_local AS s (arquivo, hash) VALUES (sha256(convert_to($1, 'UTF8')), $2)
+             ON CONFLICT (unica) DO UPDATE
+             SET arquivo = excluded.arquivo, hash = excluded.hash, trocada_em = now()
+             WHERE s.arquivo <> excluded.arquivo OR s.hash = $3",
+        )
+        .bind(impressao(conta))
+        .bind(novo)
+        .bind(anterior),
+        None => sqlx::query(
+            "UPDATE senhas_contas SET hash = $2, vence_em = NULL, trocada_em = now()
+             WHERE usuario_id = $1 AND hash = $3 AND (vence_em IS NULL OR vence_em > now())",
+        )
+        .bind(eu.sessao.usuario)
+        .bind(novo)
+        .bind(anterior),
+    };
+    let gravadas = gravar.execute(&mut *tx).await?.rows_affected();
     if gravadas == 0 {
         return Err(errada);
     }

@@ -67,6 +67,7 @@ services:
   postgres:
     <<: *endurecido
     image: postgres:18.7
+    command: [postgres, -c, jit=off]
     restart: unless-stopped
     user: "999:999"
     environment:

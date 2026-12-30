@@ -43,6 +43,7 @@ instalar() { # instalação vazia, com cofre
   jar=$inst/jar csrf=
   pedir POST /sessao/local "{\"login\":\"plantao\",\"senha\":\"$SENHA\"}"
   csrf=$(campo csrf)
+  pedir POST /sessao/confirmar "{\"senha\":\"$SENHA\"}"
 }
 pedir() { # método rota [corpo]; a resposta fica em $corpo
   corpo=$(printf '%s' "${3-}" | curl -ksS --fail-with-body -b "$jar" -c "$jar" -X "$1" ${csrf:+-H "x-csrf: $csrf"} \

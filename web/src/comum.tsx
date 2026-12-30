@@ -94,7 +94,8 @@ export function Dialogo({ titulo, fechar, children }: { titulo: string; fechar: 
     return () => origem?.focus()
   }, [])
   return (
-    <dialog ref={ref} aria-label={titulo} onClose={fechar}>
+    // O React propaga `close` de um diálogo de dentro: só o próprio fecha este.
+    <dialog ref={ref} aria-label={titulo} onClose={(e) => e.target === e.currentTarget && fechar()}>
       <h2>{titulo}</h2>
       {children}
       <Lentos />
@@ -157,17 +158,18 @@ export const obrigatorio = (falta: string, max: number): Regra => (v) =>
 /** Erros dos campos de um formulário, por `name`. O servidor continua validando. */
 export function useCampos(regras: Record<string, Regra>) {
   const [erros, setErros] = useState<Record<string, string | undefined>>({})
-  const ver = (e: HTMLInputElement) => regras[e.name]?.(e.value, e)
+  // As regras só leem `value`, que o `select` também tem.
+  const ver = (e: HTMLInputElement | HTMLSelectElement) => regras[e.name]?.(e.value, e as HTMLInputElement)
   return {
     erros,
     setErros,
-    sair: (e: HTMLInputElement) => {
+    sair: (e: HTMLInputElement | HTMLSelectElement) => {
       const achado = ver(e)
       setErros((a) => ({ ...a, [e.name]: achado }))
     },
     /** Confere tudo antes de enviar e leva o foco ao primeiro campo errado. */
     conferir: (form: HTMLFormElement) => {
-      const campos = [...form.querySelectorAll<HTMLInputElement>('input[name]')].filter((e) => regras[e.name])
+      const campos = [...form.querySelectorAll<HTMLInputElement>('input[name], select[name]')].filter((e) => regras[e.name])
       const achados = Object.fromEntries(campos.map((e) => [e.name, ver(e)]))
       setErros(achados)
       const primeiro = campos.find((e) => achados[e.name])

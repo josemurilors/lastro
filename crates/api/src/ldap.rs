@@ -19,6 +19,16 @@ pub struct Pessoa {
     pub ativo: bool,
     /// `sAMAccountName` dos grupos, inclusive os aninhados.
     pub grupos: Vec<String>,
+    /// `objectGUID` desses grupos: o que vale para vincular equipes.
+    pub grupos_guid: Vec<String>,
+}
+
+/// Um grupo do diretório, como o Administrador o confere antes de vincular.
+#[derive(Debug, Clone)]
+pub struct GrupoAd {
+    pub guid: String,
+    /// Onde está no diretório (DN).
+    pub local: String,
 }
 
 #[derive(Debug)]
@@ -26,6 +36,8 @@ pub enum ErroAd {
     Credenciais,
     Indisponivel(String),
 }
+
+pub type Conferidas = Vec<Result<Option<Pessoa>, ErroAd>>;
 
 pub trait Diretorio: Send + Sync {
     /// Só devolve a pessoa se a senha confere e a conta está ativa.
@@ -35,12 +47,12 @@ pub trait Diretorio: Send + Sync {
         senha: &'a str,
     ) -> Futuro<'a, Result<Pessoa, ErroAd>>;
 
-    /// Uma resposta por guid, na mesma ordem; `None` se a conta não existe. Erro em qualquer
-    /// consulta invalida o conjunto todo.
-    fn conferir<'a>(
-        &'a self,
-        guids: &'a [String],
-    ) -> Futuro<'a, Result<Vec<Option<Pessoa>>, ErroAd>>;
+    /// Uma resposta por guid, na mesma ordem; `None` se a conta não existe. O erro de fora é da
+    /// conexão e invalida a rodada; o de dentro, só daquela pessoa.
+    fn conferir<'a>(&'a self, guids: &'a [String]) -> Futuro<'a, Result<Conferidas, ErroAd>>;
+
+    /// O grupo com esse `sAMAccountName`, se houver exatamente um.
+    fn grupo<'a>(&'a self, nome: &'a str) -> Futuro<'a, Result<Option<GrupoAd>, ErroAd>>;
 }
 
 /// AD por LDAPS, sempre verificando o certificado.
@@ -81,6 +93,17 @@ fn guid_texto(b: &[u8]) -> Option<String> {
         hex(&[8, 9]),
         hex(&[10, 11, 12, 13, 14, 15])
     ))
+}
+
+/// Guid binário que por acaso é UTF-8 válido cai em `attrs`.
+fn guid_de(e: &mut SearchEntry) -> Option<String> {
+    let bytes = e.bin_attrs.remove("objectGUID").and_then(|mut v| v.pop());
+    bytes
+        .or_else(|| {
+            let texto = e.attrs.remove("objectGUID").and_then(|mut v| v.pop());
+            texto.map(String::into_bytes)
+        })
+        .and_then(|b| guid_texto(&b))
 }
 
 /// Valor de filtro `\xx\xx…` para procurar pelo guid.
@@ -194,10 +217,7 @@ impl ActiveDirectory {
         let nome = texto("displayName");
         let controle = texto("userAccountControl").and_then(|v| v.parse::<u32>().ok());
         // Guid binário que por acaso é UTF-8 válido cai em `attrs`.
-        let guid = e.bin_attrs.remove("objectGUID").and_then(|mut v| v.pop());
-        let guid = guid
-            .or_else(|| texto("objectGUID").map(String::into_bytes))
-            .and_then(|b| guid_texto(&b));
+        let guid = guid_de(&mut e);
         let (Some(login), Some(guid), Some(controle)) = (login, guid, controle) else {
             return Err(ErroAd::Indisponivel(
                 "conta sem os atributos esperados".into(),
@@ -213,21 +233,45 @@ impl ActiveDirectory {
                 nome,
                 ativo,
                 grupos: Vec::new(),
+                grupos_guid: Vec::new(),
             },
         )))
     }
 
-    async fn grupos(&self, ldap: &mut Ldap, dn: &str) -> Result<Vec<String>, ErroAd> {
+    /// Nomes e identificadores dos grupos da pessoa.
+    async fn conferida(&self, ldap: &mut Ldap, guid: &str) -> Result<Option<Pessoa>, ErroAd> {
+        let valor =
+            guid_filtro(guid).ok_or_else(|| ErroAd::Indisponivel("guid inválido".into()))?;
+        let achada = self.pessoa(ldap, &format!("(objectGUID={valor})")).await?;
+        Ok(match achada {
+            Some((dn, mut p)) => {
+                (p.grupos, p.grupos_guid) = self.grupos(ldap, &dn).await?;
+                Some(p)
+            }
+            None => None,
+        })
+    }
+
+    /// Nomes e identificadores dos grupos da pessoa.
+    async fn grupos(
+        &self,
+        ldap: &mut Ldap,
+        dn: &str,
+    ) -> Result<(Vec<String>, Vec<String>), ErroAd> {
         // Regra LDAP_MATCHING_RULE_IN_CHAIN: inclui grupos aninhados.
         let filtro = format!(
             "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={}))",
             ldap_escape(dn)
         );
-        let grupos = self.procurar(ldap, &filtro, &["sAMAccountName"]).await?;
-        Ok(grupos
-            .into_iter()
-            .filter_map(|mut g| g.attrs.remove("sAMAccountName")?.pop())
-            .collect())
+        let grupos = self
+            .procurar(ldap, &filtro, &["sAMAccountName", "objectGUID"])
+            .await?;
+        let (mut nomes, mut guids) = (Vec::new(), Vec::new());
+        for mut g in grupos {
+            guids.extend(guid_de(&mut g));
+            nomes.extend(g.attrs.remove("sAMAccountName").and_then(|mut v| v.pop()));
+        }
+        Ok((nomes, guids))
     }
 }
 
@@ -258,33 +302,34 @@ impl Diretorio for ActiveDirectory {
                 49 => return Err(ErroAd::Credenciais),
                 rc => return Err(ErroAd::Indisponivel(format!("bind respondeu {rc}"))),
             }
-            pessoa.grupos = self.grupos(&mut ldap, &dn).await?;
+            (pessoa.grupos, pessoa.grupos_guid) = self.grupos(&mut ldap, &dn).await?;
             Ok(pessoa)
         })
     }
 
-    fn conferir<'a>(
-        &'a self,
-        guids: &'a [String],
-    ) -> Futuro<'a, Result<Vec<Option<Pessoa>>, ErroAd>> {
+    fn conferir<'a>(&'a self, guids: &'a [String]) -> Futuro<'a, Result<Conferidas, ErroAd>> {
         Box::pin(async move {
             let mut ldap = self.conectar_servico().await?;
             let mut saida = Vec::with_capacity(guids.len());
             for guid in guids {
-                let valor = guid_filtro(guid)
-                    .ok_or_else(|| ErroAd::Indisponivel("guid inválido".into()))?;
-                let achada = self
-                    .pessoa(&mut ldap, &format!("(objectGUID={valor})"))
-                    .await?;
-                saida.push(match achada {
-                    Some((dn, mut p)) => {
-                        p.grupos = self.grupos(&mut ldap, &dn).await?;
-                        Some(p)
-                    }
-                    None => None,
-                });
+                saida.push(self.conferida(&mut ldap, guid).await);
             }
             Ok(saida)
+        })
+    }
+
+    fn grupo<'a>(&'a self, nome: &'a str) -> Futuro<'a, Result<Option<GrupoAd>, ErroAd>> {
+        Box::pin(async move {
+            let mut ldap = self.conectar_servico().await?;
+            let filtro = format!(
+                "(&(objectClass=group)(sAMAccountName={}))",
+                ldap_escape(nome)
+            );
+            let mut achados = self.procurar(&mut ldap, &filtro, &["objectGUID"]).await?;
+            let Some(mut e) = achados.pop().filter(|_| achados.is_empty()) else {
+                return Ok(None);
+            };
+            Ok(guid_de(&mut e).map(|guid| GrupoAd { guid, local: e.dn }))
         })
     }
 }

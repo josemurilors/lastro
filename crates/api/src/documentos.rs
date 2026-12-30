@@ -16,11 +16,13 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use crate::{
-    acesso::{Visao, grupo_dos_segredos_de},
+    acesso::Visao,
     erro::{Consulta, Corpo, Erro, codigo},
     estado::Estado,
+    fila,
+    permissoes::{Quem, e_membro, equipe_escolhida, previa, publico_do_movimento},
     segredos::{encontrada_em, novo_id},
-    sessao::{Autenticado, Sessao, auditar},
+    sessao::{Autenticado, auditar},
 };
 
 type Resposta = Result<Json<Value>, Erro>;
@@ -160,30 +162,52 @@ fn ocultar(texto: &mut Texto) -> Result<Vec<Oculto>, Erro> {
     Ok(novos)
 }
 
-/// Quem pode ver os segredos novos: o grupo do canal ou, em canal aberto, o que a pessoa escolheu.
+/// Quem revela uma senha nascida num documento, além de quem a escreveu.
+struct Grupo {
+    equipe: i64,
+    nome: String,
+}
+
+/// No espaço IA, os Administradores; no Humano, o que a pessoa escolher, sem padrão.
 async fn grupo_dos_segredos(
     estado: &Estado,
-    sessao: &Sessao,
-    do_canal: Option<String>,
-    escolhido: Option<&str>,
-) -> Result<String, Erro> {
+    eu: &Autenticado,
+    canal: i64,
+    escolhido: Option<&Quem>,
+) -> Result<Grupo, Erro> {
     estado.cfg.cofre.disponivel().await.map_err(|_| {
         Erro::Indisponivel(
             "cofre indisponível: a senha entre || || não foi guardada e nada foi salvo",
         )
     })?;
-    let grupo = do_canal
-        .or_else(|| {
-            escolhido
-                .map(str::trim)
-                .filter(|g| !g.is_empty() && g.len() <= 200)
-                .map(String::from)
-        })
-        .ok_or(Erro::EscolherGrupo)?;
-    if !sessao.pertence(&grupo) {
+    let mut m = fila::Mudanca::abrir(estado, eu).await?;
+    let da_ia: Option<(i64, String)> = sqlx::query_as(
+        "SELECT e.id, e.nome FROM equipes e JOIN atribuicoes t ON t.equipe_id = e.id
+         JOIN papeis p ON p.id = t.papel_id AND p.admin
+         WHERE EXISTS (SELECT FROM canais c JOIN categorias g ON g.id = c.categoria_id
+                       WHERE c.id = $1 AND g.espaco = 'ia')
+         ORDER BY e.id LIMIT 1",
+    )
+    .bind(canal)
+    .fetch_optional(&mut *m.tx)
+    .await?;
+    let (equipe, nome) = match da_ia {
+        Some(g) => g,
+        None => {
+            let quem = escolhido
+                .filter(|q| {
+                    q.digitado()
+                        .is_none_or(|n| !n.trim().is_empty() && n.len() <= 200)
+                })
+                .ok_or(Erro::EscolherGrupo)?;
+            equipe_escolhida(estado, &mut m, quem).await?
+        }
+    };
+    if !m.ator.emergencia && !e_membro(&mut m.tx, m.ator.usuario, equipe).await? {
         return Err(Erro::Proibido);
     }
-    Ok(grupo)
+    m.tx.commit().await?;
+    Ok(Grupo { equipe, nome })
 }
 
 /// Cofre antes de qualquer texto: se o banco falhar depois, sobra um valor órfão, nunca o inverso.
@@ -202,28 +226,52 @@ async fn guardar_no_cofre(estado: &Estado, novos: &[Oculto]) -> Result<(), Erro>
     Ok(())
 }
 
+/// Põe a equipe e quem criou na lista de quem revela. A emergência fica fora das listas.
+pub(crate) async fn revelar_para(
+    conexao: &mut PgConnection,
+    segredo: &str,
+    autor: i64,
+    equipe: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO reveladores (segredo_id, usuario_id, equipe_id)
+         SELECT $1, id, NULL::bigint FROM usuarios WHERE id = $2 AND NOT emergencia
+         UNION ALL SELECT $1, NULL, $3 WHERE $3::bigint IS NOT NULL",
+    )
+    .bind(segredo)
+    .bind(autor)
+    .bind(equipe)
+    .execute(conexao)
+    .await?;
+    Ok(())
+}
+
 async fn inserir_segredos(
     estado: &Estado,
     conexao: &mut PgConnection,
     novos: &[Oculto],
-    grupo: &str,
+    grupo: Option<&Grupo>,
     canal: i64,
     autor: i64,
 ) -> Result<(), sqlx::Error> {
+    let Some(grupo) = grupo else {
+        return Ok(());
+    };
     for o in novos {
         let impressao = sanitizador::impressao(&estado.cfg.chave_hmac, &o.valor);
         sqlx::query(
-            "INSERT INTO segredos (id, rotulo, tipo, caminho_cofre, grupo_leitura, impressoes, criado_por, alterado_por, canal_id)
-             VALUES ($1, $2, 'senha', $1, $3, $4, $5, $5, $6)",
+            "INSERT INTO segredos (id, rotulo, tipo, caminho_cofre, grupo_leitura, impressoes, criado_por, alterado_por, canal_id, responsavel_id)
+             VALUES ($1, $2, 'senha', $1, $3, $4, $5, $5, $6, $5)",
         )
         .bind(&o.id)
         .bind(&o.rotulo)
-        .bind(grupo)
+        .bind(&grupo.nome)
         .bind(impressao.into_iter().collect::<Vec<_>>())
         .bind(autor)
         .bind(canal)
         .execute(&mut *conexao)
         .await?;
+        revelar_para(conexao, &o.id, autor, Some(grupo.equipe)).await?;
     }
     Ok(())
 }
@@ -352,6 +400,35 @@ pub(crate) async fn gravar(
     Ok(())
 }
 
+/// Entra na fila, trava o documento e devolve o canal em que ele está agora.
+async fn travar(conexao: &mut PgConnection, id: i64) -> Result<i64, Erro> {
+    fila::entre_mudancas(conexao).await?;
+    sqlx::query_scalar("SELECT canal_id FROM documentos WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(id)
+        .fetch_optional(conexao)
+        .await?
+        .ok_or(Erro::NaoEncontrado)
+}
+
+/// A permissão de novo, na transação que grava: quem a perdeu no meio do caminho não grava.
+async fn conferir_na_gravacao(
+    conexao: &mut PgConnection,
+    autor: i64,
+    canal: i64,
+    grupo: Option<&Grupo>,
+) -> Result<Visao, Erro> {
+    fila::entre_mudancas(conexao).await?;
+    let v = Visao::ler(conexao, autor).await?;
+    v.exigir_escrita(canal)?;
+    if let Some(g) = grupo
+        && !v.emergencia
+        && !e_membro(conexao, autor, g.equipe).await?
+    {
+        return Err(Erro::Proibido);
+    }
+    Ok(v)
+}
+
 async fn um(estado: &Estado, visao: &Visao, sql: &'static str, id: i64) -> Resposta {
     let v: Option<Value> = sqlx::query_scalar(sql)
         .bind(id)
@@ -416,31 +493,33 @@ fn conteudo(revisao: &Value) -> &str {
 /// Grava uma edição ou restauração sobre `base`; base velha vira 409 com a versão atual.
 async fn nova_revisao(
     estado: &Estado,
-    sessao: &Sessao,
+    eu: &Autenticado,
     id: i64,
     base: i32,
     mut texto: Texto,
-    grupo_segredo: Option<&str>,
+    grupo_segredo: Option<&Quem>,
     restaurada_de: Option<i32>,
 ) -> Result<(StatusCode, Json<Value>), Erro> {
-    let autor = sessao.usuario;
-    let visao = Visao::de(estado, sessao).await?;
+    let autor = eu.sessao.usuario;
+    let visao = Visao::de(estado, &eu.sessao).await?;
     let Json(atual) = buscar_atual(estado, &visao, id).await?;
     let canal = atual["canal_id"].as_i64().unwrap_or_default();
+    visao.exigir_escrita(canal)?;
     let novos = ocultar(&mut texto)?;
     texto.validar(estado, autor).await?;
     if atual["numero"].as_i64() != Some(base.into()) {
         return Err(Erro::Conflito(atual));
     }
-    let mut grupo = String::new();
+    // Canal arquivado ainda aceita correção de texto.
+    let mut grupo = None;
     if !novos.is_empty() {
-        // Canal arquivado ainda aceita correção de texto; o grupo é o do canal, arquivado ou não.
-        let do_canal = grupo_dos_segredos_de(estado, canal).await?;
-        grupo = grupo_dos_segredos(estado, sessao, do_canal, grupo_segredo).await?;
+        grupo = Some(grupo_dos_segredos(estado, eu, canal, grupo_segredo).await?);
         guardar_no_cofre(estado, &novos).await?;
     }
     let mut tx = estado.cfg.pool.begin().await?;
-    inserir_segredos(estado, &mut tx, &novos, &grupo, canal, autor).await?;
+    let canal = travar(&mut tx, id).await?;
+    conferir_na_gravacao(&mut tx, autor, canal, grupo.as_ref()).await?;
+    inserir_segredos(estado, &mut tx, &novos, grupo.as_ref(), canal, autor).await?;
     match gravar(
         &mut tx,
         id,
@@ -474,7 +553,7 @@ pub struct Novo {
     conteudo: String,
     #[serde(default)]
     resumo: String,
-    grupo_segredo: Option<String>,
+    grupo_segredo: Option<Quem>,
 }
 
 pub async fn criar(
@@ -486,7 +565,7 @@ pub async fn criar(
         return Err(Erro::Invalido("tipo desconhecido"));
     }
     let visao = Visao::de(&estado, &eu.sessao).await?;
-    let do_canal = visao.canal_para_escrita(&estado, n.canal_id).await?;
+    visao.canal_para_escrita(&estado, n.canal_id).await?;
     let mut texto = Texto {
         titulo: n.titulo,
         conteudo: n.conteudo,
@@ -495,14 +574,15 @@ pub async fn criar(
     let autor = eu.sessao.usuario;
     let novos = ocultar(&mut texto)?;
     texto.validar(&estado, autor).await?;
-    let mut grupo = String::new();
+    let mut grupo = None;
     if !novos.is_empty() {
-        grupo =
-            grupo_dos_segredos(&estado, &eu.sessao, do_canal, n.grupo_segredo.as_deref()).await?;
+        let escolhido = n.grupo_segredo.as_ref();
+        grupo = Some(grupo_dos_segredos(&estado, &eu, n.canal_id, escolhido).await?);
         guardar_no_cofre(&estado, &novos).await?;
     }
     let mut tx = estado.cfg.pool.begin().await?;
-    inserir_segredos(&estado, &mut tx, &novos, &grupo, n.canal_id, autor).await?;
+    conferir_na_gravacao(&mut tx, autor, n.canal_id, grupo.as_ref()).await?;
+    inserir_segredos(&estado, &mut tx, &novos, grupo.as_ref(), n.canal_id, autor).await?;
     let id = inserir(&mut tx, n.canal_id, &n.tipo, autor, &texto).await?;
     tx.commit().await?;
     let segredos = relatar(&estado, &visao, autor, &novos).await?;
@@ -519,7 +599,7 @@ pub struct Edicao {
     conteudo: String,
     #[serde(default)]
     resumo: String,
-    grupo_segredo: Option<String>,
+    grupo_segredo: Option<Quem>,
 }
 
 pub async fn editar(
@@ -533,8 +613,8 @@ pub async fn editar(
         conteudo: e.conteudo,
         resumo: e.resumo,
     };
-    let grupo = e.grupo_segredo.as_deref();
-    nova_revisao(&estado, &eu.sessao, id, e.base_numero, texto, grupo, None).await
+    let grupo = e.grupo_segredo.as_ref();
+    nova_revisao(&estado, &eu, id, e.base_numero, texto, grupo, None).await
 }
 
 #[derive(Deserialize)]
@@ -543,7 +623,7 @@ pub struct Restauracao {
     base_numero: i32,
     #[serde(default)]
     resumo: String,
-    grupo_segredo: Option<String>,
+    grupo_segredo: Option<Quem>,
 }
 
 pub async fn restaurar(
@@ -562,10 +642,10 @@ pub async fn restaurar(
         conteudo: conteudo(&antiga).to_string(),
         resumo: r.resumo,
     };
-    let grupo = r.grupo_segredo.as_deref();
+    let grupo = r.grupo_segredo.as_ref();
     nova_revisao(
         &estado,
-        &eu.sessao,
+        &eu,
         id,
         r.base_numero,
         texto,
@@ -578,6 +658,7 @@ pub async fn restaurar(
 #[derive(Deserialize)]
 pub struct Mudanca {
     canal_id: i64,
+    previa: Option<String>,
 }
 
 /// Move o documento entre canais; exige enxergar os dois. Sair da IA conta como revisão por quem
@@ -589,14 +670,24 @@ pub async fn mover(
     Corpo(m): Corpo<Mudanca>,
 ) -> Result<StatusCode, Erro> {
     let visao = Visao::de(&estado, &eu.sessao).await?;
-    visao.documento(&estado, id).await?;
+    visao.exigir_escrita(visao.documento(&estado, id).await?)?;
     visao.canal_para_escrita(&estado, m.canal_id).await?;
+    let autor = eu.sessao.usuario;
     let mut tx = estado.cfg.pool.begin().await?;
-    let de: i64 = sqlx::query_scalar("SELECT canal_id FROM documentos WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let de = travar(&mut tx, id).await?;
+    let v = conferir_na_gravacao(&mut tx, autor, de, None).await?;
+    v.exigir_escrita(m.canal_id)?;
     if de != m.canal_id {
+        fila::exigir_ad(&mut tx, autor).await?;
+        let (antes, depois) = publico_do_movimento(&mut tx, de, m.canal_id).await?;
+        let contexto = format!("documento:{id} {de} {}", m.canal_id);
+        let chave = &estado.cfg.chave_hmac;
+        let (mut efeito, vazio, codigo) =
+            previa(&mut tx, chave, &v, &antes, &depois, &contexto, "").await?;
+        if !vazio && m.previa.as_deref() != Some(codigo.as_str()) {
+            efeito["previa"] = codigo.into();
+            return Err(Erro::Previa(efeito));
+        }
         let (espaco_de, espaco_para): (String, String) = sqlx::query_as(
             "SELECT a.espaco, b.espaco FROM canais x JOIN categorias a ON a.id = x.categoria_id,
                     canais y JOIN categorias b ON b.id = y.categoria_id
@@ -743,12 +834,16 @@ pub async fn arquivar(
     Corpo(a): Corpo<Arquivamento>,
 ) -> Result<StatusCode, Erro> {
     let visao = Visao::de(&estado, &eu.sessao).await?;
-    visao.documento(&estado, id).await?;
+    visao.exigir_escrita(visao.documento(&estado, id).await?)?;
+    let mut tx = estado.cfg.pool.begin().await?;
+    let canal = travar(&mut tx, id).await?;
+    conferir_na_gravacao(&mut tx, eu.sessao.usuario, canal, None).await?;
     sqlx::query("SELECT arquivar_documento($1, $2, $3)")
         .bind(id)
         .bind(eu.sessao.usuario)
         .bind(a.arquivado)
-        .execute(&estado.cfg.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
