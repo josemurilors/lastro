@@ -12,18 +12,18 @@
   <img src="https://img.shields.io/badge/stack-Rust_%7C_PostgreSQL_%7C_OpenBao-blueviolet" alt="Stack: Rust, PostgreSQL e OpenBao">
 </p>
 
-> **Em desenvolvimento. Não use com dados reais.** Ainda não há backup, e a entrada por AD nunca foi testada contra um AD de verdade. Uma migração não tem volta: faça `pg_dump` antes de atualizar.
+> **Em desenvolvimento. Não use com dados reais.** A entrada por AD nunca foi testada contra um AD de verdade, e a cópia de segurança só foi testada com destino local. Uma migração não tem volta: faça uma cópia antes de atualizar.
 
 | | |
 | --- | --- |
 | **Versão** | 0.1.0 |
-| **Estado** | API e telas da primeira fase prontas; backup e memória para IAs ainda não |
+| **Estado** | API, telas e cópia de segurança cifrada prontas; memória para IAs ainda não |
 | **Contexto** | Documentação com histórico e cofre de senhas, em instalação própria |
 | **Alvo** | Computador pessoal ou servidor em rede local ou VPN |
 
 ## Sumário
 
-[Início rápido](#início-rápido) · [Objetivo](#1-objetivo) · [Perfis](#2-perfis-de-instalação) · [Arquitetura](#3-arquitetura) · [Estrutura](#4-estrutura-do-repositório) · [Regras](#5-regras-garantidas) · [API](#6-api) · [Segurança](#7-segurança-e-limites) · [Testes](#8-testes) · [Critérios](#9-critérios-de-aceite) · [Falhas de segurança](#10-como-relatar-uma-falha-de-segurança) · [Licença](#11-autor-e-licença)
+[Início rápido](#início-rápido) · [Objetivo](#1-objetivo) · [Perfis](#2-perfis-de-instalação) · [Arquitetura](#3-arquitetura) · [Estrutura](#4-estrutura-do-repositório) · [Regras](#5-regras-garantidas) · [Cópia](#cópia-de-segurança) · [API](#6-api) · [Segurança](#7-segurança-e-limites) · [Testes](#8-testes) · [Critérios](#9-critérios-de-aceite) · [Falhas de segurança](#10-como-relatar-uma-falha-de-segurança) · [Licença](#11-autor-e-licença)
 
 ## Início rápido
 
@@ -100,8 +100,8 @@ O OpenBao só existe no perfil `cofre`.
 crates/       api (HTTP), core (diff, wikilinks, filtro de senhas), vault (cliente do cofre)
 web/          front (src, testes de unidade em testes/, roteiro do navegador em e2e/)
 migrations/   esquema e regras do banco
-infra/        preparação, conta local, cofre, papéis do Postgres
-testes/       banco, cofre, API, telas e roteiro curl
+infra/        preparação, conta local, cofre, cópia, papéis do Postgres
+testes/       banco, cofre, API, telas, cópia e roteiro curl
 docs/         especificações
 ```
 
@@ -115,6 +115,45 @@ docs/         especificações
 - Senha cadastrada é barrada em texto, título e resumo. Cada recusa é auditada e, após 5 em 15 minutos, a pessoa recebe 429 nas escritas.
 - Ao cadastrar ou trocar uma senha, a resposta lista em `encontrada_em` onde ela já está escrita.
 - Revelar exige pertencer ao grupo, confirmar a própria senha e gravar a auditoria antes.
+
+## Cópia de segurança
+
+Banco e cofre, cifrados pelo `rclone crypt` antes de sair da máquina ([contrato](docs/copia.md)). Precisa de `rclone` (testado com 1.76) e da instalação de pé.
+
+```bash
+infra/copia.sh preparar meu-remoto:lastro   # remoto do seu rclone.conf, ou uma pasta local
+infra/copia.sh kit       # mostra o kit; guarde fora da máquina e confirme
+infra/copia.sh agora     # copia, baixa de volta e confere
+infra/copia.sh agendar   # timer diário do systemd (usuário); `desligar` desfaz
+infra/copia.sh estado    # falha se a última cópia boa tem mais de 48 h
+```
+
+- O remoto é configurado por você (`rclone config`); o script não altera o `rclone.conf`.
+- `.env` é o lugar de `COMPOSE_PROFILES` e afins: o timer não vê variáveis do seu terminal.
+- **Cofre já existente:** rode `infra/iniciar-cofre.sh` de novo para criar a credencial que só lê o snapshot. Ele usa `segredos/chave_recuperacao` e, por alguns segundos, religa o cofre aceitando geração de token root.
+- Retenção: 7 diárias, 4 semanais, 12 mensais, só depois de uma cópia nova conferida.
+- Uma máquina sem sessão aberta só roda o timer com `loginctl enable-linger`.
+
+**Restaurar**, numa instalação vazia (máquina nova, ou `docker compose --profile cofre down -v` e `rm -rf segredos`, que **apagam tudo**):
+
+```bash
+infra/preparar.sh
+echo COMPOSE_PROFILES=cofre >> .env    # se a instalação tinha cofre
+docker compose build
+infra/copia.sh restaurar ultima        # ou a data; cole o kit e termine com linha vazia
+infra/conta-local.sh meu-login         # a conta local não vai na cópia
+```
+
+Com AD, recrie também `segredos/senha_ldap`, `segredos/ldap_ca` e as variáveis do `.env`. Se a restauração falhar depois de começar a gravar, apague os volumes e repita.
+
+**Limites:**
+
+- Perder o kit e a máquina é perder tudo.
+- Até 24 h de dados podem se perder.
+- Quem controla a máquina pode apagar as cópias: use destino com versões ou bloqueio de exclusão, ou uma segunda cópia desligada.
+- O destino não lê nomes nem conteúdo, mas vê tamanhos, horários e quantidade.
+- Não aponte duas instalações para a mesma pasta com o mesmo kit: a retenção de uma apagaria cópias da outra.
+- O banco é copiado antes do cofre. Senha **trocada** entre os dois momentos volta com o valor novo, mesmo que o restante do banco seja o anterior.
 
 ## 6. API
 
@@ -136,7 +175,7 @@ Detalhes e códigos de erro: [especificação](docs/especificacao-fase-1.md).
 ## 7. Segurança e limites
 
 - **Quem invade a API lê o cofre.** É um risco aceito do desenho.
-- **Chave do cofre:** sem `segredos/chave_unseal` os dados são perdidos; guarde uma cópia fora da máquina. A chave de recuperação não a substitui, mas permite gerar um token root novo (`bao operator generate-root`).
+- **Chave do cofre:** sem `segredos/chave_unseal` os dados são perdidos; guarde uma cópia fora da máquina. A chave de recuperação não a substitui, mas permite gerar um token root novo (`infra/iniciar-cofre.sh` faz isso quando falta uma credencial).
 - **Filtro de senhas:** não protege senha com menos de 8 caracteres, com menos de 4 entre a primeira e a última letra ou número, ou com mais de 8 pedaços; o cadastro avisa (`protegida: false`) e não procura no histórico. Não decodifica entidades HTML nem escapes de Markdown.
 - **Palpites:** o limite de recusas reduz, mas não elimina, a chance de alguém com login deduzir uma senha testando textos. Acompanhe `texto.barrado` na auditoria.
 - **Restrição é de leitura.** Quem vê um canal pode escrever e editar nele. Revisões antigas que já tinham `||valor||` escrito antes desta versão continuam em claro.
@@ -158,6 +197,7 @@ docker compose kill -s HUP openbao   # reabre o arquivo; sobrescrever o .1 perde
 ```bash
 testes/banco.sh    # regras do banco, em Postgres descartável
 testes/cofre.sh    # auditoria e reabertura do cofre
+testes/copia.sh    # cópia, desastre e restauração (pede rclone e a imagem construída)
 testes/api.sh      # API e cliente do cofre, com Postgres e OpenBao descartáveis
 cd web && npm ci && npm run build && npm test && cd ..   # npm test pede Node 24
 docker compose build && testes/telas.sh   # telas no navegador, em instalação descartável
@@ -176,7 +216,8 @@ Sem contêineres, `cargo test` pula os testes de integração. O AD dos testes �
 - [ ] Entrada por AD: falta testar contra um AD real.
 - [x] Telas, com roteiro no navegador, roteiro só com teclado e verificação de acessibilidade.
 - [ ] Conta fora do grupo no navegador: coberta só pelos testes da API, porque não há AD de teste.
-- [ ] Backup.
+- [x] Cópia de segurança cifrada e restauração em instalação vazia, com destino local.
+- [ ] Cópia contra um destino na nuvem e o timer disparando sozinho.
 
 ## 10. Como relatar uma falha de segurança
 
