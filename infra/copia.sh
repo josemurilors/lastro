@@ -127,8 +127,16 @@ baixar() { # data pasta
 
 # Apaga só os nomes que a cópia cria, manifesto primeiro. Arquivo alheio segura a pasta.
 apagar() {
-  local f
-  for f in manifesto banco.dump cofre.snap; do
+  local f restam
+  # Com o manifesto no lugar a cópia continua valendo: apagar o resto a deixaria oca.
+  if ! nuvem deletefile "LASTRO:lastro-$1/manifesto" 2> /dev/null; then
+    restam=$(nuvem lsf --files-only "LASTRO:lastro-$1" 2> /dev/null) || restam=manifesto
+    if grep -qx manifesto <<< "$restam"; then
+      echo "cópia: não consegui apagar a cópia $1; ficou inteira" >&2
+      return 0
+    fi
+  fi
+  for f in banco.dump cofre.snap; do
     nuvem deletefile "LASTRO:lastro-$1/$f" 2> /dev/null || true
   done
   nuvem rmdir "LASTRO:lastro-$1" 2> /dev/null || true

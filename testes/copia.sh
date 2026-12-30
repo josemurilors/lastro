@@ -44,6 +44,7 @@ printf '#!/bin/sh\necho "$*" >> "%s/systemctl.log"\n' "$tmp" > "$tmp/bin/systemc
 cat > "$tmp/bin/rclone" << EOF
 #!/usr/bin/env bash
 if [[ -e $tmp/cortar && \$* == *copyto*cofre.snap* ]]; then kill -9 \$PPID; exit 1; fi
+if [[ -e $tmp/presa && \$* == *deletefile*lastro-\$(cat $tmp/presa)/manifesto* ]]; then exit 1; fi
 exec $(command -v rclone) "\$@"
 EOF
 chmod +x "$tmp/bin/"*
@@ -298,6 +299,29 @@ done
 [[ -f $destino/foto.txt ]] || morre "apagou arquivo alheio em claro"
 grep -q "lastro-$parcial" <<< "$resto" && morre "a cópia parcial continuou depois de uma boa"
 ok "5: retenção guarda 7 diárias, 4 semanais, 12 mensais e não toca no alheio"
+
+# Manifesto que não sai: a cópia velha fica inteira, em vez de parecer completa sem conteúdo.
+for c in 20230115T100000Z 20230215T100000Z; do
+  semear "$c"
+  nomes_no_destino copyto "$tmp/falso" "T:lastro-$c/banco.dump"
+done
+nomes_no_destino copyto "$tmp/falso" T:lastro-20230315T100000Z/banco.dump # sobra sem manifesto
+echo 20230215T100000Z > "$tmp/presa"
+sleep 1
+saida=$(infra/copia.sh agora 2>&1) || morre "a exclusão que falhou invalidou a cópia nova: $saida"
+printf '%s\n' "$saida" >> "$tmp/saidas.log"
+resto=$(nomes_no_destino lsf -R --files-only T:)
+grep -qx lastro-20230215T100000Z/manifesto <<< "$resto" || morre "o manifesto preso sumiu"
+grep -qx lastro-20230215T100000Z/banco.dump <<< "$resto" || morre "apagou o conteúdo de uma cópia cujo manifesto ficou"
+[[ $saida == *"não consegui apagar a cópia 20230215T100000Z"* ]] || morre "não avisou: $saida"
+for c in 20230115 20230315; do
+  if [[ $resto == *"lastro-${c}T100000Z/"* ]]; then morre "a retenção parou antes de apagar $c"; fi
+done
+rm "$tmp/presa"
+sleep 1
+exigir infra/copia.sh agora
+if [[ $(nomes_no_destino lsf -R --files-only T:) == *lastro-20230215T100000Z/* ]]; then morre "a cópia presa não saiu depois"; fi
+ok "manifesto que não sai preserva a cópia inteira, avisa e não invalida a nova"
 
 # --- 7: sem cofre -----------------------------------------------------------------------------------
 apagar_tudo
