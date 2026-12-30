@@ -7,7 +7,7 @@ O Lastro deixa de parecer um chat. Vira uma base técnica que se consulta e se a
 **Não existe mais:** feed de mensagens, ordem de conversa, agrupamento por dia dentro do canal, autor repetido em sequência, caixa de escrever no pé, bolha, avatar, "Enviar".
 
 ## Modelo na tela
-Espaço (**Humano** ou **IA**) › grupo › canal › página. Nada muda no banco: a informação passa a se chamar **página**, e o canal é uma seção da árvore. Os nomes na tela são Humano e IA; `/humano` e `/hermes` são nomes antigos.
+Espaço (**Humano** ou **IA**) › grupo › canal › página. Nada muda no banco: a informação passa a se chamar **página**, e o canal é uma seção da árvore. Os ramos têm título **Humano** e **IA** e etiqueta `/humano` e `/hermes`, que aparece junto do título na árvore, no caminho da página e nos endereços.
 
 ## Layout em 1440 px
 | Área | Largura | Conteúdo |
@@ -63,7 +63,7 @@ Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, vers
 Últimas alterações em tabela densa (quem, o quê, onde, `+6 −2`), páginas não revisadas da IA para quem pode revisar e páginas que a pessoa abriu há pouco. Sem boas-vindas nem número de enfeite.
 
 ## Humano e IA
-O ramo Humano é **somente leitura para a IA**. No cabeçalho da página, marca discreta com símbolo e texto: "Humano" ou "IA · não revisado". Ao passar ou focar: "A IA lê, mas não altera" ou "Escrito por IA; confira antes de usar". Na IA, uma linha de 2 px na cor do ramo no alto da coluna de leitura. A diferença não pode depender só da cor.
+O ramo Humano é **somente leitura para a IA**. No cabeçalho da página, marca discreta com símbolo e texto: `/humano` ou `/hermes · não revisado`. Ao passar ou focar: "A IA lê, mas não altera" ou "Escrito por IA; confira antes de usar". Na IA, uma linha de 2 px na cor do ramo no alto da coluna de leitura. A diferença não pode depender só da cor.
 
 ## Visual
 - Escuro e claro, seguindo o sistema, com escolha manual. OKLCH em duas camadas, primitivos e semânticos; componente não usa cor crua.
@@ -87,3 +87,4 @@ O ramo Humano é **somente leitura para a IA**. No cabeçalho da página, marca 
 7. Busca mostra resultado em até 150 ms e trocar de página em até 100 ms neste computador, com 2.000 páginas.
 8. Tudo o que o roteiro atual cobre continua passando: conflito sem perder texto, senha barrada, sessão vencida, canal restrito.
 9. Nenhuma dependência nova além do destaque de sintaxe, carregado só quando há código. CSP sem afrouxar.
+10. A entrega lista os arquivos alterados e traz a conferência de legibilidade e densidade em 1440 px, com captura e medidas.
