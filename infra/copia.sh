@@ -196,6 +196,8 @@ agora() {
   echo "$nome" > segredos/copia_ultima
   reter
   echo "Cópia $nome enviada e conferida."
+  # Disco cheio para o cofre: quem roda a cópia precisa saber.
+  ! tem_cofre || docker compose exec -T openbao /bin/sh /openbao/girar.sh disco < /dev/null || true
 }
 
 preparar() {

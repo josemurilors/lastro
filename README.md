@@ -197,13 +197,7 @@ Detalhes e códigos de erro: [especificação](docs/especificacao-fase-1.md).
 - **Quem restringe um canal a um grupo em que não está** deixa de vê-lo; só a conta local desfaz.
 - **Sessões** ficam em memória: duram 8 horas e caem se a API reiniciar. Os contadores de tentativas também.
 - **Auditoria do banco:** quem for dono das tabelas ou superusuário pode desligar os triggers. A verificação não detecta a remoção das últimas linhas nem uma cadeia inteira refeita.
-- **Auditoria do cofre:** fica no volume `bao_auditoria`, com os valores em HMAC. **Se não puder ser gravada, o cofre para de responder.** A rotação é manual:
-
-```bash
-docker compose exec openbao mv /openbao/logs/auditoria.log /openbao/logs/auditoria.log.1
-docker compose kill -s HUP openbao   # reabre o arquivo; sobrescrever o .1 perde o anterior
-```
-
+- **Auditoria do cofre:** fica no volume `bao_auditoria`, com os valores em HMAC. **Se não puder ser gravada, o cofre para de responder.** O próprio contêiner a gira ao passar de 10 MB e guarda os 10 arquivos anteriores (`AUDITORIA_MAXIMO`, em bytes, e `AUDITORIA_GUARDAR` no `.env`); **o mais antigo é apagado**, então copie para fora o que precisar reter por mais tempo. Com menos de 512 MB livres, o aviso aparece em `docker compose logs openbao` e no fim de `infra/copia.sh agora`.
 - A API e o OpenBao conversam em HTTP dentro da rede `internal`.
 - Apagar `segredos/` mantendo os volumes deixa banco e cofre inacessíveis.
 

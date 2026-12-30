@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Testa o config.hcl e a política num OpenBao descartável: auditoria, rotação e reabertura.
+# Testa o config.hcl e a política num OpenBao descartável: auditoria, rotação automática e reabertura.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,13 +11,15 @@ chmod 755 "$tmp"
 chmod 644 "$tmp/chave_unseal"
 
 # Volumes anônimos herdam da imagem o dono openbao; `docker rm -v` os apaga.
-docker run -d --name "$nome" --network none --hostname openbao --user 100:1000 \
+# Limites minúsculos para o vigia girar várias vezes durante o teste.
+docker run -d --name "$nome" --network none -e AUDITORIA_MAXIMO=4000 -e AUDITORIA_GUARDAR=200 -e AUDITORIA_INTERVALO=1 \
+  -v "$PWD/infra/openbao/girar.sh:/openbao/girar.sh:ro" --entrypoint /bin/sh --hostname openbao --user 100:1000 \
   --read-only --cap-drop ALL --tmpfs /tmp -e BAO_ADDR=http://127.0.0.1:8200 \
   -v /openbao/file -v /openbao/logs \
   -v "$tmp:/run/secrets:ro" \
   -v "$PWD/infra/openbao/config.hcl:/openbao/config/config.hcl:ro" \
   -v "$PWD/infra/openbao/politica-api.hcl:/openbao/politica-api.hcl:ro" \
-  openbao/openbao:2.7.4 server > /dev/null
+  openbao/openbao:2.7.4 /openbao/girar.sh server > /dev/null
 
 bao() { docker exec -e BAO_TOKEN "$nome" bao "$@"; }
 log() { docker exec "$nome" cat "/openbao/logs/$1"; }
@@ -54,16 +56,33 @@ done
 grep -q 'hmac-sha256:' <<< "$linhas" || morre "auditoria sem HMAC"
 ok "auditoria sem valor, secret_id nem token em texto"
 
-# Rotação como descrita no README.
-docker exec "$nome" mv /openbao/logs/auditoria.log /openbao/logs/auditoria.log.1
-docker kill -s HUP "$nome" > /dev/null
+# O vigia gira sozinho. Cada leitura tem de estar em algum dos arquivos, e uma vez só.
+eventos() { docker exec "$nome" sh -c 'cat /openbao/logs/auditoria.log*' | grep -c '"type":"response".*"path":"segredos/data/teste"'; }
+arquivos() { docker exec "$nome" sh -c 'ls /openbao/logs/auditoria.log.* 2> /dev/null | wc -l'; }
+antes=$(eventos)
+for i in $(seq 60); do
+  bao kv get segredos/teste > /dev/null || morre "o cofre parou de responder durante a rotação"
+  ((i % 10)) || sleep 1.2
+done
 sleep 2
+(($(arquivos) >= 3)) || morre "o vigia não girou: $(arquivos) arquivo(s)"
+[[ $(eventos) == $((antes + 60)) ]] || morre "evento perdido na rotação: esperados $((antes + 60)), há $(eventos)"
+ok "gira sozinho, sem parar o cofre e sem perder evento"
 bao kv get segredos/teste > /dev/null
-log auditoria.log | grep -q 'segredos/data/teste' || morre "rotação: arquivo novo sem a leitura"
-ok "rotação com HUP abre arquivo novo"
+[[ $(eventos) == $((antes + 61)) ]] || morre "o cofre deixou de gravar depois de girar"
 
+girar() { docker exec "$@" "$nome" /bin/sh /openbao/girar.sh uma-vez 2>&1; }
+girar -e AUDITORIA_GUARDAR=2 -e AUDITORIA_MAXIMO=1 > /dev/null
+[[ $(arquivos) == 2 ]] || morre "guardou $(arquivos) arquivos, o limite era 2"
+ok "guarda só a quantidade pedida"
+[[ $(girar -e DISCO_MINIMO_KB=999999999999) == *AVISO*disco* ]] || morre "sem aviso de disco"
+[[ $(girar) != *AVISO* ]] || morre "aviso de disco sem motivo"
+ok "avisa quando o disco está acabando"
+if girar -e AUDITORIA_GUARDAR=0 > /dev/null; then morre "aceitou guardar zero arquivos"; fi
+
+antes=$(eventos)
 docker restart "$nome" > /dev/null
 aberto
 bao kv get segredos/teste > /dev/null
-[[ $(log auditoria.log | grep -c '"type":"response".*"path":"segredos/data/teste"') -ge 2 ]] || morre "auditoria parou após reinício"
+(($(eventos) > antes)) || morre "auditoria parou após reinício"
 ok "reabre sozinho após reinício, com a auditoria ligada"

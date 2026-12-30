@@ -88,15 +88,20 @@ services:
     <<: *endurecido
     profiles: [cofre]
     image: openbao/openbao:2.7.4
+    # O próprio contêiner gira a auditoria (infra/openbao/girar.sh).
+    entrypoint: ["/bin/sh", "/openbao/girar.sh"]
     command: [server]
     restart: unless-stopped
     user: "100:1000"
     environment:
       BAO_ADDR: http://127.0.0.1:8200
+      AUDITORIA_MAXIMO: ${AUDITORIA_MAXIMO:-10485760}
+      AUDITORIA_GUARDAR: ${AUDITORIA_GUARDAR:-10}
     secrets: [chave_unseal]
     volumes:
       - ./infra/openbao/config.hcl:/openbao/config/config.hcl:ro
       - ./infra/openbao/politica-api.hcl:/openbao/politica-api.hcl:ro
+      - ./infra/openbao/girar.sh:/openbao/girar.sh:ro
       - bao_dados:/openbao/file
       - bao_auditoria:/openbao/logs
     tmpfs: [/tmp]
