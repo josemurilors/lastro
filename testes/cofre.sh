@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Testa o config.hcl e a política num OpenBao descartável: auditoria, rotação e reabertura.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+nome=lastro-teste-cofre-$$
+tmp=$(mktemp -d)
+trap 'docker rm -fv "$nome" > /dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+openssl rand -hex 32 | tr -d '\n' > "$tmp/chave_unseal"
+chmod 755 "$tmp"
+chmod 644 "$tmp/chave_unseal"
+
+# Volumes anônimos herdam da imagem o dono openbao; `docker rm -v` os apaga.
+docker run -d --name "$nome" --network none --hostname openbao --user 100:1000 \
+  --read-only --cap-drop ALL --tmpfs /tmp -e BAO_ADDR=http://127.0.0.1:8200 \
+  -v /openbao/file -v /openbao/logs \
+  -v "$tmp:/run/secrets:ro" \
+  -v "$PWD/infra/openbao/config.hcl:/openbao/config/config.hcl:ro" \
+  -v "$PWD/infra/openbao/politica-api.hcl:/openbao/politica-api.hcl:ro" \
+  openbao/openbao:2.7.4 server > /dev/null
+
+bao() { docker exec -e BAO_TOKEN "$nome" bao "$@"; }
+log() { docker exec "$nome" cat "/openbao/logs/$1"; }
+ok() { echo "ok   $1"; }
+morre() { echo "FALHOU: $1" >&2; exit 1; }
+aberto() { for _ in $(seq 30); do bao status > /dev/null 2>&1 && return; sleep 1; done; morre "cofre não abriu"; }
+
+for _ in $(seq 30); do
+  estado=0; bao operator init -status > /dev/null 2>&1 || estado=$?
+  [[ $estado != 1 ]] && break
+  sleep 1
+done
+BAO_TOKEN=$(bao operator init -recovery-shares=1 -recovery-threshold=1 | awk -F': ' '/^Initial Root Token:/ {printf "%s", $2}')
+export BAO_TOKEN
+aberto
+bao secrets enable -path=segredos -version=2 kv > /dev/null
+bao auth enable approle > /dev/null
+bao policy write lastro-api /openbao/politica-api.hcl > /dev/null
+bao write auth/approle/role/lastro-api token_policies=lastro-api > /dev/null
+role=$(bao read -field=role_id auth/approle/role/lastro-api/role-id)
+secret=$(bao write -f -field=secret_id auth/approle/role/lastro-api/secret-id)
+BAO_TOKEN=$(bao write -field=token auth/approle/login role_id="$role" secret_id="$secret")
+
+valor=valor-marcador-$RANDOM$RANDOM
+bao kv put segredos/teste v="$valor" > /dev/null
+[[ $(bao kv get -field=v segredos/teste) == "$valor" ]] || morre "leitura do segredo"
+
+linhas=$(log auditoria.log)
+grep -q '"operation":"read".*"path":"segredos/data/teste"' <<< "$linhas" || morre "leitura sem linha na auditoria"
+ok "ler um segredo gera linha na auditoria"
+for v in "$valor" "$secret" "$BAO_TOKEN"; do
+  if grep -qF -- "$v" <<< "$linhas"; then morre "valor em texto na auditoria"; fi
+done
+grep -q 'hmac-sha256:' <<< "$linhas" || morre "auditoria sem HMAC"
+ok "auditoria sem valor, secret_id nem token em texto"
+
+# Rotação como descrita no README.
+docker exec "$nome" mv /openbao/logs/auditoria.log /openbao/logs/auditoria.log.1
+docker kill -s HUP "$nome" > /dev/null
+sleep 2
+bao kv get segredos/teste > /dev/null
+log auditoria.log | grep -q 'segredos/data/teste' || morre "rotação: arquivo novo sem a leitura"
+ok "rotação com HUP abre arquivo novo"
+
+docker restart "$nome" > /dev/null
+aberto
+bao kv get segredos/teste > /dev/null
+[[ $(log auditoria.log | grep -c '"type":"response".*"path":"segredos/data/teste"') -ge 2 ]] || morre "auditoria parou após reinício"
+ok "reabre sozinho após reinício, com a auditoria ligada"

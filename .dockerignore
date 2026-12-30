@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!LICENSE
+!Cargo.lock
+!crates
+!migrations
+!web
+web/node_modules
+web/dist

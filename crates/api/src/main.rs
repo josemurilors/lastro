@@ -1,0 +1,271 @@
+//! `lastro servir` sobe o HTTP; `migrar` aplica as migrations como `lastro_dono`;
+//! `conta-local <login>` imprime o conteúdo do arquivo `segredos/conta_local`.
+
+mod consultas;
+mod documentos;
+mod erro;
+mod estado;
+mod ldap;
+mod segredos;
+mod sessao;
+mod sincronia;
+#[cfg(test)]
+mod testes;
+
+use std::{
+    io::{BufRead, IsTerminal},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    http::{HeaderValue, header},
+    middleware::map_response,
+    response::Response,
+    routing::{get, post, put},
+};
+use lastro_vault::Cofre;
+use sqlx::{
+    Connection, PgConnection,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::{
+    erro::Erro,
+    estado::{Config, ContaLocal, Estado},
+    ldap::{ActiveDirectory, Diretorio},
+};
+
+type Falha = Box<dyn std::error::Error>;
+
+fn app(estado: Arc<Estado>, estaticos: &Path) -> Router {
+    let api = Router::new()
+        .route(
+            "/sessao",
+            post(sessao::entrar)
+                .get(sessao::quem_sou)
+                .delete(sessao::sair),
+        )
+        .route("/sessao/local", post(sessao::entrar_local))
+        .route("/sessao/confirmar", post(sessao::confirmar))
+        .route("/feed", get(consultas::feed))
+        .route("/auditoria", get(consultas::auditoria))
+        .route("/usuarios", get(consultas::usuarios))
+        .route(
+            "/documentos",
+            get(documentos::listar).post(documentos::criar),
+        )
+        .route("/documentos/{id}", get(documentos::atual))
+        .route(
+            "/documentos/{id}/revisoes",
+            get(documentos::historico).post(documentos::editar),
+        )
+        .route(
+            "/documentos/{id}/revisoes/{numero}",
+            get(documentos::revisao),
+        )
+        .route("/documentos/{id}/diff", get(documentos::diff))
+        .route("/documentos/{id}/restaurar", post(documentos::restaurar))
+        .route("/documentos/{id}/arquivado", put(documentos::arquivar))
+        .route("/segredos", get(segredos::listar).post(segredos::criar))
+        .route("/segredos/{id}/valor", put(segredos::trocar))
+        .route("/segredos/{id}/revelar", post(segredos::revelar))
+        .fallback(|| async { Erro::NaoEncontrado })
+        .layer(map_response(|mut r: Response| async {
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }))
+        .with_state(estado);
+    paginas(estaticos).nest("/api", api)
+}
+
+fn paginas(estaticos: &Path) -> Router {
+    let index = ServeFile::new(estaticos.join("index.html"));
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .fallback_service(ServeDir::new(estaticos).fallback(index))
+}
+
+/// Arquivo de segredo sem o fim de linha. Ausente conta como vazio.
+fn segredo(nome: &str) -> String {
+    let pasta = std::env::var("SEGREDOS").unwrap_or_else(|_| "/run/secrets".into());
+    std::fs::read_to_string(Path::new(&pasta).join(nome))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn variavel(nome: &str) -> String {
+    std::env::var(nome).unwrap_or_default().trim().to_string()
+}
+
+fn banco(usuario: &str, arquivo: &str) -> Result<PgConnectOptions, Falha> {
+    let senha = segredo(arquivo);
+    if senha.is_empty() {
+        return Err(format!("segredo {arquivo} vazio").into());
+    }
+    Ok(PgConnectOptions::new()
+        .host("postgres")
+        .database("lastro")
+        .username(usuario)
+        .password(&senha))
+}
+
+fn conta_local(texto: &str) -> Result<Option<ContaLocal>, Falha> {
+    if texto.is_empty() {
+        return Ok(None);
+    }
+    let (login, hash) = texto
+        .split_once('\n')
+        .ok_or("conta_local: esperado login e hash")?;
+    if !sessao::hash_valido(hash.trim()) {
+        return Err("conta_local: o hash não é Argon2id".into());
+    }
+    Ok(Some(ContaLocal {
+        login: login.trim().into(),
+        hash: hash.trim().into(),
+    }))
+}
+
+/// Configuração incompleta impede a API de subir, em vez de afrouxar alguma checagem.
+fn configurar() -> Result<Config, Falha> {
+    let chave_hmac = segredo("chave_hmac").into_bytes();
+    if chave_hmac.len() < 32 {
+        return Err("chave_hmac ausente ou curta".into());
+    }
+    let grupo_acesso = variavel("LDAP_GRUPO_ACESSO");
+    let url = variavel("LDAP_URL");
+    let diretorio: Option<Arc<dyn Diretorio>> = if url.is_empty() {
+        None
+    } else {
+        let (base, conta, senha) = (
+            variavel("LDAP_BASE"),
+            variavel("LDAP_CONTA_DN"),
+            segredo("senha_ldap"),
+        );
+        if base.is_empty() || conta.is_empty() || senha.is_empty() || grupo_acesso.is_empty() {
+            return Err(
+                "LDAP_URL exige LDAP_BASE, LDAP_CONTA_DN, LDAP_GRUPO_ACESSO e senha_ldap".into(),
+            );
+        }
+        Some(Arc::new(ActiveDirectory::novo(
+            url,
+            base,
+            conta,
+            senha,
+            &segredo("ldap_ca"),
+        )?))
+    };
+    let local = conta_local(&segredo("conta_local"))?;
+    if local.is_none() && diretorio.is_none() {
+        eprintln!("aviso: sem conta local e sem LDAP, ninguém consegue entrar");
+    }
+    let endereco = std::env::var("BAO_ADDR").unwrap_or_else(|_| "http://openbao:8200".into());
+    let pasta = PathBuf::from(std::env::var("SEGREDOS").unwrap_or_else(|_| "/run/secrets".into()));
+    Ok(Config {
+        pool: PgPoolOptions::new()
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(banco("lastro_app", "senha_app")?),
+        cofre: Cofre::novo(endereco, pasta.join("role_id"), pasta.join("secret_id")),
+        diretorio,
+        local,
+        chave_hmac,
+        grupo_acesso,
+        grupo_admin: variavel("LDAP_GRUPO_ADMIN"),
+    })
+}
+
+async fn servir() -> Result<(), Falha> {
+    let estado = Arc::new(Estado::novo(configurar()?));
+    if estado.cfg.diretorio.is_some() {
+        let estado = estado.clone();
+        tokio::spawn(async move {
+            let mut relogio = tokio::time::interval(Duration::from_secs(300));
+            loop {
+                relogio.tick().await;
+                if let Err(e) = sincronia::sincronizar(&estado).await {
+                    eprintln!("sincronia com o AD falhou, ninguém foi desativado por ela: {e}");
+                }
+            }
+        });
+    }
+    let estaticos = std::env::var("ESTATICOS").unwrap_or_else(|_| "web/dist".into());
+    let porta = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    axum::serve(porta, app(estado, Path::new(&estaticos))).await?;
+    Ok(())
+}
+
+async fn migrar() -> Result<(), Falha> {
+    let mut conexao = PgConnection::connect_with(&banco("lastro_dono", "senha_dono")?).await?;
+    sqlx::migrate!("../../migrations").run(&mut conexao).await?;
+    conexao.close().await?;
+    Ok(())
+}
+
+fn gerar_conta_local(login: &str) -> Result<(), Falha> {
+    let senha = if std::io::stdin().is_terminal() {
+        let senha = rpassword::prompt_password("Senha da conta local: ")?;
+        if rpassword::prompt_password("Repita: ")? != senha {
+            return Err("as senhas não conferem".into());
+        }
+        senha
+    } else {
+        let mut linha = String::new();
+        std::io::stdin().lock().read_line(&mut linha)?;
+        linha.trim_end_matches(['\r', '\n']).to_string()
+    };
+    if senha.chars().count() < 12 {
+        return Err("use pelo menos 12 caracteres".into());
+    }
+    println!("{login}\n{}", sessao::hash_senha(&senha)?);
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Falha> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["servir"] => servir().await?,
+        ["migrar"] => migrar().await?,
+        ["conta-local", login] => gerar_conta_local(login)?,
+        _ => return Err("uso: lastro servir | migrar | conta-local <login>".into()),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod testes_estaticos {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn healthz_estaticos_e_fallback() {
+        let dir = std::env::temp_dir().join(format!("lastro-api-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "pagina").unwrap();
+        std::fs::write(dir.join("a.txt"), "arquivo").unwrap();
+
+        for (rota, esperado) in [
+            ("/healthz", "ok"),
+            ("/", "pagina"),
+            ("/a.txt", "arquivo"),
+            ("/documentos/1", "pagina"),
+            ("/../../etc/passwd", "pagina"),
+        ] {
+            let pedido = Request::get(rota).body(Body::empty()).unwrap();
+            let resposta = paginas(&dir).oneshot(pedido).await.unwrap();
+            assert_eq!(resposta.status(), 200, "{rota}");
+            let corpo = axum::body::to_bytes(resposta.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(corpo, esperado, "{rota}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

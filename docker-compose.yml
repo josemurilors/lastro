@@ -1,0 +1,137 @@
+name: lastro
+
+x-endurecido: &endurecido
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-api: &api
+  <<: *endurecido
+  image: lastro:0.1.0
+  init: true
+
+services:
+  caddy:
+    <<: *endurecido
+    image: caddy:2.11.9
+    restart: unless-stopped
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "${ENDERECO_BIND:-127.0.0.1}:80:80"
+      - "${ENDERECO_BIND:-127.0.0.1}:443:443"
+    environment:
+      LASTRO_HOST: ${LASTRO_HOST:-lastro.localhost}
+      REDES_PERMITIDAS: ${REDES_PERMITIDAS:-private_ranges}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_dados:/data
+      - caddy_config:/config
+    tmpfs: [/tmp]
+    depends_on: [api]
+    networks: [edge]
+
+  api:
+    <<: *api
+    build: .
+    command: [servir]
+    restart: unless-stopped
+    secrets: [senha_app, chave_hmac, role_id, secret_id, conta_local, senha_ldap, ldap_ca]
+    environment:
+      LDAP_URL: ${LDAP_URL:-}
+      LDAP_BASE: ${LDAP_BASE:-}
+      LDAP_CONTA_DN: ${LDAP_CONTA_DN:-}
+      LDAP_GRUPO_ACESSO: ${LDAP_GRUPO_ACESSO:-}
+      LDAP_GRUPO_ADMIN: ${LDAP_GRUPO_ADMIN:-}
+    depends_on:
+      migrar:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 3s
+    networks: [edge, internal]
+
+  migrar:
+    <<: *api
+    command: [migrar]
+    pull_policy: never
+    restart: "no"
+    secrets: [senha_dono]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [internal]
+
+  postgres:
+    <<: *endurecido
+    image: postgres:18.7
+    restart: unless-stopped
+    user: "999:999"
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/senha_postgres
+    secrets: [senha_postgres, senha_dono, senha_app, senha_copia]
+    volumes:
+      - pg_dados:/var/lib/postgresql
+      - ./infra/postgres:/docker-entrypoint-initdb.d:ro
+    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+    healthcheck:
+      # -h força TCP: o servidor temporário da inicialização só atende no socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "lastro", "-U", "lastro_dono"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  openbao:
+    <<: *endurecido
+    profiles: [cofre]
+    image: openbao/openbao:2.7.4
+    command: [server]
+    restart: unless-stopped
+    user: "100:1000"
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    secrets: [chave_unseal]
+    volumes:
+      - ./infra/openbao/config.hcl:/openbao/config/config.hcl:ro
+      - ./infra/openbao/politica-api.hcl:/openbao/politica-api.hcl:ro
+      - bao_dados:/openbao/file
+      - bao_auditoria:/openbao/logs
+    tmpfs: [/tmp]
+    healthcheck:
+      # Saudável = inicializado e aberto; fica "unhealthy" até rodar infra/iniciar-cofre.sh.
+      test: ["CMD", "bao", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  # Fase 2: ai-worker só em ai_egress, nunca em internal.
+
+networks:
+  edge:
+  internal:
+    internal: true
+  # ai_egress:
+
+volumes:
+  pg_dados:
+  bao_dados:
+  bao_auditoria:
+  caddy_dados:
+  caddy_config:
+
+secrets:
+  senha_postgres: { file: ./segredos/senha_postgres }
+  senha_dono: { file: ./segredos/senha_dono }
+  senha_app: { file: ./segredos/senha_app }
+  senha_copia: { file: ./segredos/senha_copia }
+  chave_unseal: { file: ./segredos/chave_unseal }
+  chave_hmac: { file: ./segredos/chave_hmac }
+  role_id: { file: ./segredos/role_id }
+  secret_id: { file: ./segredos/secret_id }
+  conta_local: { file: ./segredos/conta_local }
+  senha_ldap: { file: ./segredos/senha_ldap }
+  ldap_ca: { file: ./segredos/ldap_ca }

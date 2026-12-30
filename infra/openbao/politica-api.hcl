@@ -1,0 +1,4 @@
+# Sem delete, list nem metadata: a API só grava e lê o valor de um segredo conhecido.
+path "segredos/data/*" {
+  capabilities = ["create", "read", "update"]
+}

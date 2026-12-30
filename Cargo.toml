@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/api", "crates/core", "crates/vault"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/josemurilors/lastro"
+
+[profile.release]
+strip = true
+
+# Argon2 sem otimização leva segundos por senha nos testes.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
