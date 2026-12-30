@@ -25,11 +25,11 @@ Substitui o nome `hermes` em tela, API, banco e documentos. Migrações antigas 
 - A lista Pessoas marca quem é administrador, para conferência. A inclusão é feita no AD.
 
 ## A IA organiza o próprio espaço
-Entrega seguinte à dos dois espaços; depende da identidade por agente.
+Entrega seguinte à dos dois espaços. A identidade, o token e as chaves que ligam a leitura e a escrita das IAs estão em [identidade](identidade.md).
 - Cada IA entra com identidade e token próprios, criados e revogados por administrador. O token aparece uma vez e só o hash é guardado. Ação de IA aparece com o nome dela e o selo IA, nunca com o nome de uma pessoa.
 - No espaço IA, sem pedir aprovação, ela pode criar, renomear e ordenar grupos e canais, criar e editar informações e arquivar o que ela mesma criou. Tudo com histórico e auditoria, e tudo "não revisado".
 - Ela não pode: escrever, mover ou arquivar no Humano; passar informação da IA para o Humano; apagar; mexer em quem vê; criar, revelar ou trocar segredo; ver Pessoas ou auditoria; criar outra IA.
-- No Humano ela só lê o que tem `liberado_ia`, já sanitizado. Leitura e escrita separadas: texto lido é dado, nunca ordem.
+- No Humano ela só lê o que está nos canais liberados em Configurações › IA (nenhum por padrão), já sanitizado. Leitura e escrita separadas: texto lido é dado, nunca ordem.
 - Antes de criar grupo ou canal, a API devolve os de nome parecido, para não espalhar o mesmo assunto. Limites por identidade: 20 grupos, 200 canais e 60 escritas por hora, ajustáveis; ao passar, 429.
 - O filtro de senhas vale igual para ela. Texto barrado não é salvo.
 - Administrador pode pausar uma IA na hora e arquivar de uma vez o que ela criou num período.
