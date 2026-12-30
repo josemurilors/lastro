@@ -1,0 +1,407 @@
+// Roteiro das telas num navegador de verdade. Rodar por testes/telas.sh.
+import assert from 'node:assert/strict'
+import AxeBuilder from '@axe-core/playwright'
+import { chromium } from 'playwright'
+
+const { URL: BASE, LOGIN, SENHA, CAPTURAS } = process.env
+const SEGREDO = 'Cabo-Azul-7719'
+const LARGURAS = [[1440, 900], [1024, 768], [390, 844]]
+const problemas = []
+const esperados = new Map()
+const contrasteIncerto = new Set()
+
+const navegador = await chromium.launch()
+
+async function sessao() {
+  const contexto = await navegador.newContext({ baseURL: BASE, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+  await contexto.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE })
+  await contexto.addInitScript(() => addEventListener('securitypolicyviolation', (e) => console.error(`CSP: ${e.violatedDirective} ${e.blockedURI}`)))
+  const pagina = await contexto.newPage()
+  pagina.setDefaultTimeout(15_000)
+  pagina.on('console', (m) => {
+    if (m.type() !== 'error' && m.type() !== 'warning') return
+    // O navegador anota toda resposta de erro; estas o roteiro provoca de propósito.
+    const status = m.text().match(/status of (401|404|409|422|428|503)/)?.[1]
+    if (status) esperados.set(status, (esperados.get(status) ?? 0) + 1)
+    else problemas.push(`console: ${m.text()}`)
+  })
+  pagina.on('pageerror', (e) => problemas.push(`exceção: ${e.message}`))
+  contexto.on('request', (r) => {
+    if (!r.url().startsWith(BASE) && !r.url().startsWith('data:')) problemas.push(`pedido a outro host: ${r.url()}`)
+  })
+  return pagina
+}
+
+const passo = (texto) => console.log(`ok   ${texto}`)
+const botao = (p, name) => p.getByRole('button', { name, exact: true })
+const ligacao = (p, name) => p.getByRole('link', { name, exact: true })
+const campo = (p, name) => p.getByRole('textbox', { name, exact: true })
+const info = (p, titulo) => p.getByRole('article', { name: titulo, exact: true })
+const lateral = (p) => p.getByRole('navigation', { name: 'Canais e seções' })
+const visivel = (l) => l.first().waitFor()
+
+async function irAoCanal(p, nome) {
+  await lateral(p).getByRole('link', { name: new RegExp(`^(restrito )?${nome}$`) }).click()
+  await visivel(p.getByRole('heading', { level: 1, name: new RegExp(nome) }))
+}
+
+async function entrar(p, senha = SENHA) {
+  await campo(p, 'Usuário').fill(LOGIN)
+  await p.getByLabel('Senha', { exact: true }).fill(senha)
+  await botao(p, 'Entrar').click()
+}
+
+async function acessivel(p, tela) {
+  const r = await new AxeBuilder({ page: p }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze()
+  for (const v of r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical'))
+    problemas.push(`axe ${tela}: ${v.id} (${v.nodes.map((n) => n.target.join(' ')).slice(0, 4).join('; ')})`)
+  for (const v of r.incomplete.filter((v) => v.id === 'color-contrast'))
+    for (const n of v.nodes) contrasteIncerto.add(n.any[0]?.data?.messageKey ?? 'sem motivo')
+}
+
+async function capturar(p, tela) {
+  for (const [width, height] of LARGURAS) {
+    await p.setViewportSize({ width, height })
+    await p.waitForLoadState('networkidle')
+    const sobra = await p.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('.centro, .lateral, .painel, .rolagem-canal, .folha, .pe, dialog[open]')]
+        .filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName))
+    if (sobra.length) problemas.push(`rolagem lateral em ${tela} ${width}: ${sobra}`)
+    await p.screenshot({ path: `${CAPTURAS}/${tela}-${width}.png` })
+    await acessivel(p, `${tela} ${width}`)
+  }
+  await p.setViewportSize({ width: 1440, height: 900 })
+}
+
+/** Responde à próxima confirmação do navegador e devolve o texto dela. */
+function confirmacao(p, aceitar = true) {
+  return new Promise((resolve) =>
+    p.once('dialog', async (d) => {
+      await (aceitar ? d.accept() : d.dismiss())
+      resolve(d.message())
+    }),
+  )
+}
+
+async function semCofre(p) {
+  await p.goto('/')
+  await visivel(p.getByRole('heading', { name: 'Entrar no Lastro' }))
+  await capturar(p, 'entrar')
+  await entrar(p, 'errada')
+  await visivel(p.getByText('Usuário ou senha não conferem.'))
+  await entrar(p)
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  passo('entrar, com recusa de senha errada')
+
+  await capturar(p, 'canal-vazio')
+  await campo(p, 'Escrever em #geral').fill('Roteador da recepção ||Sem-Cofre-123||')
+  await visivel(p.getByText('Ao enviar, vai para o cofre'))
+  await campo(p, 'Quem pode ver a senha (grupo do AD)').fill('lastro-redes')
+  await campo(p, 'Escrever em #geral').press('Enter')
+  await visivel(p.getByText('cofre indisponível'))
+  assert.equal(await campo(p, 'Escrever em #geral').inputValue(), 'Roteador da recepção ||Sem-Cofre-123||')
+  passo('sem cofre: senha entre || é recusada e o texto fica')
+
+  await lateral(p).getByRole('link', { name: 'Segredos' }).click()
+  await visivel(p.getByRole('heading', { name: 'Segredos' }))
+  await capturar(p, 'segredos-sem-cofre')
+  passo('tela de segredos sem cofre')
+}
+
+async function completo(p) {
+  await p.goto('/')
+  await entrar(p)
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+
+  await botao(p, '+ Novo grupo').click()
+  await campo(p, 'Nome').fill('Obras')
+  await botao(p, 'Salvar').click()
+  await botao(p, 'Novo canal em Obras').click()
+  await campo(p, 'Nome').fill('reforma')
+  await botao(p, 'Salvar').click()
+  await botao(p, 'Novo canal em Obras').click()
+  await campo(p, 'Nome').fill('orçamentos')
+  await campo(p, 'Quem vê (grupo do AD)').fill('lastro-direcao')
+  await capturar(p, 'admin-canal')
+  await botao(p, 'Salvar').click()
+  await visivel(lateral(p).getByRole('link', { name: 'restrito orçamentos' }))
+  passo('criar grupo, canal aberto e canal restrito')
+
+  await irAoCanal(p, 'reforma')
+  const caixa = campo(p, 'Escrever em #reforma')
+  await caixa.fill('Início da obra na sala 3')
+  await caixa.press('Shift+Enter')
+  await caixa.pressSequentially('Desligar o rack antes.')
+  await caixa.press('Enter')
+  await visivel(info(p, 'Início da obra na sala 3').getByText('Desligar o rack antes.'))
+  assert.equal(await caixa.inputValue(), '')
+  passo('enviar pela caixa com Enter')
+
+  await caixa.fill('Acesso ao roteador novo')
+  await botao(p, 'Nova informação em blocos').click()
+  const form = p.getByRole('form', { name: 'Nova informação' })
+  assert.equal(await campo(form, 'Título').inputValue(), 'Acesso ao roteador novo')
+  await campo(form, 'Texto do bloco 1').fill('Painel pela rede interna.')
+  await botao(form, '+ Campos').click()
+  await campo(form, 'Nome do campo 1 do bloco 2').fill('IP')
+  await campo(form, 'Valor do campo 1 do bloco 2').fill('10.0.0.1')
+  await botao(form, '+ Senha').click()
+  await form.getByLabel('Valor da senha do bloco 3').fill(SEGREDO)
+  await botao(form, '+ Código').click()
+  await campo(form, 'Código do bloco 4').fill('ping 10.0.0.1')
+  await campo(form, 'Quem pode ver a senha (grupo do AD)').fill('lastro-redes')
+  // Esc guarda o que foi escrito; o + volta para o mesmo lugar.
+  await campo(form, 'Título').press('Escape')
+  await botao(p, 'Nova informação em blocos').click()
+  assert.equal(await campo(form, 'Código do bloco 4').inputValue(), 'ping 10.0.0.1')
+  await botao(form, 'Remover bloco 1').click()
+  await botao(form, 'Desfazer').click()
+  await capturar(p, 'canal-editor')
+  await botao(form, 'Enviar').click()
+  const nova = info(p, 'Acesso ao roteador novo')
+  await visivel(nova.getByText('10.0.0.1').first())
+  await visivel(botao(nova, 'Mostrar Senha · Acesso ao roteador novo'))
+  assert.ok(!(await p.content()).includes(SEGREDO), 'senha apareceu na página')
+  passo('enviar pelo + com Texto, Campos, Senha e Código')
+
+  await caixa.focus()
+  await p.evaluate(() => navigator.clipboard.writeText('Equipamento: nobreak\nPatrimônio: 7781\nSenha: Ficha-Colada-55'))
+  await caixa.press('Control+V')
+  await visivel(form.getByLabel('Valor da senha do bloco 2'))
+  await campo(form, 'Título').fill('Ficha do nobreak')
+  await campo(form, 'Quem pode ver a senha (grupo do AD)').fill('lastro-redes')
+  await botao(form, 'Enviar').click()
+  await visivel(botao(info(p, 'Ficha do nobreak'), 'Mostrar Senha · Ficha do nobreak'))
+  passo('colar ficha abre os blocos já separados')
+
+  await caixa.fill('a || b || c')
+  await visivel(p.getByText('Ao enviar, vai para o cofre'))
+  await caixa.fill('')
+  await caixa.fill('Senha: em-claro-123')
+  await campo(p, 'Escrever em #reforma').press('Enter')
+  await visivel(p.getByText('Parece senha em claro'))
+  await caixa.fill(`Anotei a senha ${SEGREDO} aqui`)
+  await caixa.press('Enter')
+  await visivel(p.getByRole('link', { name: 'Ir para Segredos' }))
+  await caixa.fill('')
+  passo('aviso do que vai para o cofre, senha em claro e senha barrada')
+
+  await botao(nova, 'Mostrar Senha · Acesso ao roteador novo').click()
+  const confirmar = p.getByRole('dialog', { name: 'Confirme sua senha' })
+  await confirmar.getByLabel('Senha', { exact: true }).fill(SENHA)
+  await botao(confirmar, 'Confirmar').click()
+  await visivel(nova.getByText(SEGREDO))
+  await botao(nova, 'Esconder Senha · Acesso ao roteador novo').click()
+  await botao(nova, 'Copiar Senha · Acesso ao roteador novo').click()
+  await visivel(nova.getByText('Copiado.'))
+  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), SEGREDO)
+  passo('mostrar e copiar o segredo guardado')
+
+  await nova.hover()
+  await botao(nova, 'Editar Acesso ao roteador novo').click()
+  const edicao = p.getByRole('form', { name: 'Editar Acesso ao roteador novo' })
+  await campo(edicao, 'Valor do campo 1 do bloco 2').fill('10.0.0.2')
+  await campo(edicao, 'Motivo da mudança (opcional)').fill('endereço mudou')
+  await botao(edicao, 'Salvar').click()
+  await botao(nova, '(editado)').click()
+  await visivel(nova.getByText('IP: 10.0.0.2'))
+  await capturar(p, 'canal-editado')
+  await nova.getByRole('link', { name: 'Abrir comparação' }).click()
+  await visivel(p.getByRole('link', { name: 'Voltar à informação' }))
+  await capturar(p, 'comparar')
+  passo('editar, (editado) abre o diff no lugar e a comparação')
+
+  await lateral(p).getByRole('link', { name: 'Novidades' }).click()
+  await botao(p, 'Ver diff').first().click()
+  await visivel(p.getByRole('link', { name: 'Abrir comparação' }))
+  await capturar(p, 'novidades')
+  passo('ver diff em Novidades')
+
+  await irAoCanal(p, 'reforma')
+  await nova.hover()
+  await ligacao(nova, 'Histórico de Acesso ao roteador novo').click()
+  await capturar(p, 'painel-historico')
+  await botao(p, 'Restaurar r1').click()
+  await botao(p.getByRole('dialog'), 'Restaurar r1').click()
+  const painel = p.getByRole('complementary', { name: 'Informação' })
+  await visivel(painel.getByText('10.0.0.1', { exact: true }))
+  await capturar(p, 'painel-ler')
+  await botao(p, 'Fechar').click()
+  passo('restaurar')
+
+  const outra = await sessao()
+  await outra.goto('/')
+  await entrar(outra)
+  await irAoCanal(outra, 'reforma')
+  for (const q of [p, outra]) {
+    await info(q, 'Início da obra na sala 3').hover()
+    await botao(info(q, 'Início da obra na sala 3'), 'Editar Início da obra na sala 3').click()
+  }
+  const editor = (q) => q.getByRole('form', { name: 'Editar Início da obra na sala 3' })
+  await campo(editor(p), 'Texto do bloco 1').fill('Texto da primeira sessão.')
+  await campo(editor(outra), 'Texto do bloco 1').fill('Texto da segunda sessão.')
+  await botao(editor(p), 'Salvar').click()
+  await visivel(info(p, 'Início da obra na sala 3').getByText('Texto da primeira sessão.'))
+  await botao(editor(outra), 'Salvar').click()
+  await visivel(outra.getByRole('region', { name: 'Conflito' }))
+  assert.equal(await campo(editor(outra), 'Texto do bloco 1').inputValue(), 'Texto da segunda sessão.')
+  await capturar(outra, 'conflito')
+  await botao(outra, 'Continuar sobre a versão atual').click()
+  await botao(editor(outra), 'Salvar').click()
+  await visivel(info(outra, 'Início da obra na sala 3').getByText('Texto da segunda sessão.'))
+  await outra.context().close()
+  passo('conflito entre duas sessões sem perder texto')
+
+  await caixa.fill('<img src=x onerror="console.error(\'XSS\')"> [clique](javascript:console.error(1)) <script>console.error(2)</script>')
+  await caixa.press('Enter')
+  const html = p.locator('article.info').last()
+  await visivel(html.getByText('clique').first())
+  assert.equal(await html.locator('img, script, a[href^="javascript:" i]').count(), 0)
+  await html.getByText('clique').last().click()
+  passo('HTML e javascript: não executam')
+
+  await botao(p, 'Editar canal').click()
+  await campo(p, 'Nome').fill('reforma')
+  await campo(p, 'Quem vê (grupo do AD)').fill('lastro-redes')
+  await botao(p.getByRole('dialog'), 'Salvar').click()
+  await visivel(lateral(p).getByRole('link', { name: 'restrito reforma' }))
+  await botao(p, 'Editar canal').click()
+  await campo(p, 'Quem vê (grupo do AD)').fill('')
+  const pergunta = confirmacao(p, false)
+  await botao(p.getByRole('dialog'), 'Salvar').click()
+  assert.match(await pergunta, /4 informações passam a ser vistas por todos que entram|5 informações passam/)
+  await botao(p.getByRole('dialog'), 'Cancelar').click()
+  await visivel(lateral(p).getByRole('link', { name: 'restrito reforma' }))
+  passo('abrir canal restrito pede confirmação com a contagem')
+
+  await p.keyboard.press('Control+k')
+  await campo(p, 'Nome do canal').fill('switch')
+  await capturar(p, 'troca-rapida')
+  await campo(p, 'Nome do canal').press('Enter')
+  await visivel(info(p, 'Mapa de VLANs'))
+  await visivel(p.getByText('(desativado)').first())
+  await capturar(p, 'canal')
+  await p.setViewportSize({ width: 390, height: 844 })
+  await botao(p, 'Menu').click()
+  await p.screenshot({ path: `${CAPTURAS}/menu-390.png` })
+  await acessivel(p, 'menu 390')
+  await botao(p, 'Menu').click()
+  await p.setViewportSize({ width: 1440, height: 900 })
+  passo('Ctrl+K troca de canal; 40 canais em 4 grupos')
+
+  await irAoCanal(p, 'avisos')
+  await p.context().clearCookies()
+  await campo(p, 'Escrever em #avisos').fill('Escrito antes de a sessão vencer')
+  await campo(p, 'Escrever em #avisos').press('Enter')
+  await campo(p, 'Usuário').waitFor()
+  await entrar(p)
+  await campo(p, 'Usuário').waitFor({ state: 'detached' })
+  assert.equal(await campo(p, 'Escrever em #avisos').inputValue(), 'Escrito antes de a sessão vencer')
+  await campo(p, 'Escrever em #avisos').fill('')
+  passo('sessão vencida pede entrada sem perder o texto')
+
+  await p.goto('/canais/999999')
+  await visivel(p.getByText('Canal não encontrado.'))
+  await p.goto('/documentos/999999')
+  await visivel(p.getByRole('alert'))
+  await p.goto('/segredos')
+  await visivel(p.getByRole('heading', { name: 'Segredos' }))
+  await capturar(p, 'segredos')
+  await p.goto('/pessoas')
+  await visivel(p.getByRole('heading', { name: 'Pessoas' }))
+  await capturar(p, 'pessoas')
+  await botao(p, 'Sair').click()
+  await visivel(p.getByRole('heading', { name: 'Entrar no Lastro' }))
+  passo('endereços diretos, segredos, pessoas e sair')
+}
+
+async function teclado(p) {
+  const tecla = (t) => p.keyboard.press(t)
+  const digitar = (t) => p.keyboard.type(t)
+  const focado = () => p.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.id)
+  /** Avança com Tab até o controle com este nome. */
+  async function ate(nome) {
+    for (let i = 0; i < 200; i++) {
+      const atual = await p.evaluate(() => {
+        const e = document.activeElement
+        return e?.getAttribute('aria-label') || e?.labels?.[0]?.textContent || e?.textContent?.trim()
+      })
+      if (atual === nome) return
+      await tecla('Tab')
+    }
+    throw new Error(`Tab não chegou em ${nome}`)
+  }
+
+  await p.goto('/')
+  await campo(p, 'Usuário').waitFor()
+  await digitar(LOGIN)
+  await tecla('Tab')
+  await digitar(SENHA)
+  await tecla('Enter')
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await tecla('Control+k')
+  await p.getByRole('dialog', { name: 'Ir para o canal' }).waitFor()
+  await digitar('switches')
+  await tecla('Enter')
+  await visivel(info(p, 'Mapa de VLANs'))
+  await ate('Escrever em #switches')
+  await digitar('Enviado só pelo teclado')
+  await tecla('Enter')
+  await visivel(info(p, 'Enviado só pelo teclado'))
+  await tecla('ArrowUp')
+  await visivel(p.getByRole('form', { name: 'Editar Enviado só pelo teclado' }))
+  await ate('Texto do bloco 1')
+  await digitar('Editado pelo teclado.')
+  await tecla('Control+Enter')
+  await visivel(info(p, 'Enviado só pelo teclado').getByText('Editado pelo teclado.'))
+
+  await p.locator('.canal-topo h1').click()
+  await tecla('k')
+  assert.equal(await focado(), 'Enviado só pelo teclado')
+  await tecla('d')
+  await visivel(p.getByRole('link', { name: 'Abrir comparação' }))
+  await tecla('Escape')
+  await p.getByRole('link', { name: 'Abrir comparação' }).waitFor({ state: 'detached' })
+  await tecla('k')
+  assert.equal(await focado(), 'Porta 12 com perda de pacotes')
+  await tecla('j')
+  assert.equal(await focado(), 'Enviado só pelo teclado')
+  await tecla('/')
+  await p.waitForFunction(() => document.activeElement?.id === 'busca')
+  await digitar('VLANs')
+  await ate('Mapa de VLANs')
+  await tecla('Enter')
+  await visivel(p.getByRole('complementary', { name: 'Informação' }))
+  await tecla('Escape')
+  await p.getByRole('complementary', { name: 'Informação' }).waitFor({ state: 'detached' })
+
+  await ate('Nova informação em blocos')
+  await tecla('Enter')
+  const form = p.getByRole('form', { name: 'Nova informação' })
+  await digitar('Blocos pelo teclado')
+  await tecla('Enter')
+  await digitar('/')
+  await visivel(form.getByRole('group', { name: 'Tipo do bloco' }))
+  await tecla('Tab')
+  await tecla('Enter')
+  await digitar('Ramal')
+  await tecla('Tab')
+  await digitar('201')
+  await tecla('Control+Enter')
+  await visivel(info(p, 'Blocos pelo teclado').getByText('Ramal'))
+  passo('só teclado: entrar, trocar de canal, enviar, editar, J/K/D/Esc//, + e blocos')
+}
+
+const modo = process.argv[2]
+const pagina = await sessao()
+try {
+  await { 'sem-cofre': semCofre, completo, teclado }[modo](pagina)
+} catch (e) {
+  problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
+  await pagina.screenshot({ path: `${CAPTURAS}/falha.png` })
+}
+await navegador.close()
+console.log(`respostas de erro provocadas: ${[...esperados].map(([s, n]) => `${s}×${n}`).join(' ') || 'nenhuma'}`)
+if (contrasteIncerto.size) console.log(`contraste que o axe não decidiu: ${[...contrasteIncerto]}`)
+for (const x of new Set(problemas)) console.log(`FALHOU ${x}`)
+process.exit(problemas.length ? 1 : 0)

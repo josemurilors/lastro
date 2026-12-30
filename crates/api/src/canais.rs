@@ -1,0 +1,320 @@
+//! Grupos de canais (`categorias`) e canais. Mudar exige ser administrador e enxergar o alvo.
+
+use std::sync::Arc;
+
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+use crate::{
+    acesso::Visao,
+    erro::{Consulta, Corpo, Erro, codigo},
+    estado::Estado,
+    sessao::Autenticado,
+};
+
+/// `grupo_leitura` tem de vir no pedido, nem que seja `null`: esquecer não abre um canal.
+fn explicito<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d)
+}
+
+fn validar(nome: &str, grupo: Option<&str>) -> Result<(), Erro> {
+    if nome.trim().is_empty() || nome.len() > 100 {
+        return Err(Erro::Invalido("nome vazio ou longo demais"));
+    }
+    if grupo.is_some_and(|g| g.trim().is_empty() || g.len() > 200) {
+        return Err(Erro::Invalido("quem vê: informe o grupo ou deixe nulo"));
+    }
+    Ok(())
+}
+
+fn repetido(e: sqlx::Error) -> Erro {
+    if codigo(&e).as_deref() == Some("23505") {
+        return Erro::Invalido("já existe com esse nome");
+    }
+    e.into()
+}
+
+async fn visao_de_admin(estado: &Estado, eu: &Autenticado) -> Result<Visao, Erro> {
+    if !eu.sessao.admin(estado) {
+        return Err(Erro::Proibido);
+    }
+    Visao::de(estado, &eu.sessao).await
+}
+
+async fn auditar(
+    conexao: &mut PgConnection,
+    ator: i64,
+    acao: &str,
+    objeto: String,
+    detalhes: Value,
+) -> Result<(), Erro> {
+    sqlx::query("SELECT auditar($1, $2, $3, $4)")
+        .bind(ator)
+        .bind(acao)
+        .bind(objeto)
+        .bind(detalhes)
+        .execute(conexao)
+        .await?;
+    Ok(())
+}
+
+pub async fn listar(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+) -> Result<Json<Value>, Erro> {
+    let v = Visao::de(&estado, &eu.sessao).await?;
+    let categorias: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'id', g.id, 'nome', g.nome, 'ordem', g.ordem, 'grupo_leitura', g.grupo_leitura,
+            'arquivada_em', g.arquivada_em,
+            'canais', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                'id', c.id, 'nome', c.nome, 'espaco', c.espaco, 'ordem', c.ordem,
+                'grupo_leitura', c.grupo_leitura, 'arquivado_em', c.arquivado_em,
+                'restrito', coalesce(c.grupo_leitura, g.grupo_leitura) IS NOT NULL,
+                'informacoes', (SELECT count(*) FROM documentos d WHERE d.canal_id = c.id))
+                ORDER BY c.ordem, lower(c.nome)), '[]')
+              FROM canais c WHERE c.categoria_id = g.id AND c.id = ANY($2)))
+            ORDER BY g.ordem, lower(g.nome)), '[]')
+         FROM categorias g WHERE g.id = ANY($1)",
+    )
+    .bind(&v.categorias)
+    .bind(&v.canais)
+    .fetch_one(&estado.cfg.pool)
+    .await?;
+    Ok(Json(json!({ "categorias": categorias })))
+}
+
+#[derive(Deserialize)]
+pub struct Categoria {
+    nome: String,
+    #[serde(default)]
+    ordem: i32,
+    #[serde(deserialize_with = "explicito")]
+    grupo_leitura: Option<String>,
+    #[serde(default)]
+    arquivada: bool,
+}
+
+pub async fn criar_categoria(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Corpo(c): Corpo<Categoria>,
+) -> Result<(StatusCode, Json<Value>), Erro> {
+    visao_de_admin(&estado, &eu).await?;
+    validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let mut tx = estado.cfg.pool.begin().await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO categorias (nome, ordem, grupo_leitura, criado_por) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(&c.nome)
+    .bind(c.ordem)
+    .bind(&c.grupo_leitura)
+    .bind(eu.sessao.usuario)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(repetido)?;
+    let detalhes = json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura });
+    auditar(
+        &mut tx,
+        eu.sessao.usuario,
+        "categoria.criada",
+        format!("categoria:{id}"),
+        detalhes,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+pub async fn alterar_categoria(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Path(id): Path<i64>,
+    Corpo(c): Corpo<Categoria>,
+) -> Result<StatusCode, Erro> {
+    let v = visao_de_admin(&estado, &eu).await?;
+    if !v.categorias.contains(&id) {
+        return Err(Erro::NaoEncontrado);
+    }
+    validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let mut tx = estado.cfg.pool.begin().await?;
+    sqlx::query(
+        "UPDATE categorias SET nome = $2, ordem = $3, grupo_leitura = $4,
+             arquivada_em = CASE WHEN $5 THEN coalesce(arquivada_em, now()) END
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&c.nome)
+    .bind(c.ordem)
+    .bind(&c.grupo_leitura)
+    .bind(c.arquivada)
+    .execute(&mut *tx)
+    .await
+    .map_err(repetido)?;
+    let detalhes =
+        json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura, "arquivada": c.arquivada });
+    auditar(
+        &mut tx,
+        eu.sessao.usuario,
+        "categoria.alterada",
+        format!("categoria:{id}"),
+        detalhes,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct NovoCanal {
+    categoria_id: i64,
+    nome: String,
+    #[serde(default)]
+    espaco: Option<String>,
+    #[serde(default)]
+    ordem: i32,
+    #[serde(deserialize_with = "explicito")]
+    grupo_leitura: Option<String>,
+}
+
+pub async fn criar_canal(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Corpo(c): Corpo<NovoCanal>,
+) -> Result<(StatusCode, Json<Value>), Erro> {
+    let v = visao_de_admin(&estado, &eu).await?;
+    if !v.categorias.contains(&c.categoria_id) {
+        return Err(Erro::NaoEncontrado);
+    }
+    validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let espaco = c.espaco.unwrap_or_else(|| "humano".into());
+    if !["humano", "hermes"].contains(&espaco.as_str()) {
+        return Err(Erro::Invalido("espaço desconhecido"));
+    }
+    let mut tx = estado.cfg.pool.begin().await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO canais (categoria_id, nome, espaco, grupo_leitura, ordem, criado_por)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    )
+    .bind(c.categoria_id)
+    .bind(&c.nome)
+    .bind(espaco)
+    .bind(&c.grupo_leitura)
+    .bind(c.ordem)
+    .bind(eu.sessao.usuario)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(repetido)?;
+    let detalhes =
+        json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura, "categoria": c.categoria_id });
+    auditar(
+        &mut tx,
+        eu.sessao.usuario,
+        "canal.criado",
+        format!("canal:{id}"),
+        detalhes,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+#[derive(Deserialize)]
+pub struct Canal {
+    categoria_id: i64,
+    nome: String,
+    #[serde(default)]
+    ordem: i32,
+    #[serde(deserialize_with = "explicito")]
+    grupo_leitura: Option<String>,
+    #[serde(default)]
+    arquivado: bool,
+}
+
+pub async fn alterar_canal(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Path(id): Path<i64>,
+    Corpo(c): Corpo<Canal>,
+) -> Result<StatusCode, Erro> {
+    let v = visao_de_admin(&estado, &eu).await?;
+    if !v.canais.contains(&id) || !v.categorias.contains(&c.categoria_id) {
+        return Err(Erro::NaoEncontrado);
+    }
+    validar(&c.nome, c.grupo_leitura.as_deref())?;
+    let mut tx = estado.cfg.pool.begin().await?;
+    sqlx::query(
+        "UPDATE canais SET categoria_id = $2, nome = $3, ordem = $4, grupo_leitura = $5,
+             arquivado_em = CASE WHEN $6 THEN coalesce(arquivado_em, now()) END
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(c.categoria_id)
+    .bind(&c.nome)
+    .bind(c.ordem)
+    .bind(&c.grupo_leitura)
+    .bind(c.arquivado)
+    .execute(&mut *tx)
+    .await
+    .map_err(repetido)?;
+    let detalhes = json!({ "nome": c.nome, "grupo_leitura": c.grupo_leitura,
+                           "categoria": c.categoria_id, "arquivado": c.arquivado });
+    auditar(
+        &mut tx,
+        eu.sessao.usuario,
+        "canal.alterado",
+        format!("canal:{id}"),
+        detalhes,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Pagina {
+    antes: Option<i64>,
+    limite: Option<i64>,
+}
+
+/// Informações do canal em ordem de criação, a mais nova por último. `antes` busca as anteriores.
+pub async fn informacoes(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Path(id): Path<i64>,
+    Consulta(p): Consulta<Pagina>,
+) -> Result<Json<Value>, Erro> {
+    let v = Visao::de(&estado, &eu.sessao).await?;
+    if !v.canais.contains(&id) {
+        return Err(Erro::NaoEncontrado);
+    }
+    let limite = p.limite.unwrap_or(50).clamp(1, 100);
+    let itens: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(item ORDER BY id), '[]') FROM (
+           SELECT d.id, jsonb_build_object(
+             'id', d.id, 'tipo', d.tipo, 'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo,
+             'criado_em', d.criado_em, 'atualizado_em', r.criada_em,
+             'autor', jsonb_build_object('nome', c.nome, 'login', c.login, 'ativo', c.ativo),
+             'editor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo)) AS item
+           FROM documentos d
+           JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
+           JOIN usuarios u ON u.id = r.autor_id
+           JOIN usuarios c ON c.id = d.criado_por
+           WHERE d.canal_id = $1 AND d.arquivado_em IS NULL AND ($2::bigint IS NULL OR d.id < $2)
+           ORDER BY d.id DESC
+           LIMIT $3) t",
+    )
+    .bind(id)
+    .bind(p.antes)
+    .bind(limite)
+    .fetch_one(&estado.cfg.pool)
+    .await?;
+    let mais = itens.as_array().is_some_and(|l| l.len() as i64 == limite);
+    Ok(Json(json!({ "itens": itens, "mais": mais })))
+}

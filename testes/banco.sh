@@ -42,7 +42,7 @@ for m in migrations/*.sql; do entrar -U lastro_dono --single-transaction -f "/$m
 ok "migration aplica como lastro_dono"
 
 app "INSERT INTO usuarios (guid_ad, login, nome, tipo) VALUES (gen_random_uuid(), 'Ana', 'Ana', 'pessoa')"
-app "INSERT INTO documentos (tipo, criado_por) VALUES ('doc', 1)"
+app "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES (1, 'doc', 1)"
 
 # 1
 app "$(rev 1 0)"
@@ -63,7 +63,7 @@ falha "2: app sem UPDATE em revisoes" lastro_app 42501 "UPDATE revisoes SET cont
 falha "2: app sem DELETE em revisoes" lastro_app 42501 'DELETE FROM revisoes'
 falha "2: app sem UPDATE em documentos" lastro_app 42501 'UPDATE documentos SET liberado_ia = true'
 falha "2: app sem DELETE em documentos" lastro_app 42501 'DELETE FROM documentos'
-falha "2: app não escolhe revisao_atual" lastro_app 42501 "INSERT INTO documentos (tipo, criado_por, revisao_atual) VALUES ('doc', 1, 9)"
+falha "2: app não escolhe revisao_atual" lastro_app 42501 "INSERT INTO documentos (canal_id, tipo, criado_por, revisao_atual) VALUES (1, 'doc', 1, 9)"
 falha "2: app sem UPDATE em auditoria" lastro_app 42501 "UPDATE auditoria SET acao = 'x'"
 falha "2: app sem DELETE em auditoria" lastro_app 42501 'DELETE FROM auditoria'
 falha "2: app sem INSERT em auditoria" lastro_app 42501 "INSERT INTO auditoria VALUES (99, now(), 1, 'x', 'y', '{}', NULL, '')"
@@ -140,7 +140,7 @@ igual "9: SECURITY DEFINER com search_path e sem EXECUTE público" "$(dono "
 
 # Concorrência: mesma base. A primeira segura a transação até a segunda estar bloqueada.
 autor=$(app "SELECT id FROM usuarios WHERE nome = 'Outra Ana'")
-app "INSERT INTO documentos (tipo, criado_por) VALUES ('doc', $autor)"
+app "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES (1, 'doc', $autor)"
 doc=$(app 'SELECT max(id) FROM documentos')
 entrar -U lastro_app > "$tmp/a" 2>&1 <<SQL &
 BEGIN; $(rev "$doc" 0 $autor); SELECT pg_sleep(3); COMMIT;

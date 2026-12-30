@@ -1,0 +1,416 @@
+import { useContext, useEffect, useRef, useState } from 'react'
+import { api, ErroApi, explicar, type Documento, type Salvo } from './api'
+import { analisar, type Bloco, deFicha, esconder, mudar, pareceFicha, serializar, suspeitas, vaoParaOCofre } from './blocos'
+import { acharCanal } from './canais'
+import { Aviso, Link, nome } from './comum'
+import { App } from './contexto'
+import { comparar, Diff } from './diff'
+import { assinatura, type BlocoEd, type Rascunho, rascunhos, sujo } from './rascunhos'
+
+let proximo = 1
+const comChave = (b: Bloco): BlocoEd => ({ ...b, k: proximo++ })
+const VAZIOS: Record<Bloco['tipo'], () => Bloco> = {
+  texto: () => ({ tipo: 'texto', texto: '', bruto: '' }),
+  campos: () => ({ tipo: 'campos', campos: [{ nome: '', valor: '' }], bruto: '' }),
+  senha: () => ({ tipo: 'senha', nome: 'Senha', valor: '', marcador: '', bruto: '' }),
+  codigo: () => ({ tipo: 'codigo', linguagem: '', codigo: '', bruto: '' }),
+}
+const NOMES: Record<Bloco['tipo'], string> = { texto: 'Texto', campos: 'Campos', senha: 'Senha', codigo: 'Código' }
+
+/** Rascunho de partida, de um texto já salvo ou em branco. */
+export function rascunhoDe(titulo: string, conteudo: string, base: number): Rascunho {
+  const blocos = (conteudo ? analisar(conteudo) : [VAZIOS.texto()]).map(comChave)
+  return { titulo, blocos, resumo: '', base, grupo: '', original: assinatura(titulo, blocos, ''), cauda: /\n*$/.exec(conteudo)![0] }
+}
+
+const mascarar = (t: string) => t.replace(/\|\|[^\n]*?\|\|/g, '||••••||')
+
+/** Mostra, antes de enviar, o que o servidor vai tirar do texto e guardar no cofre. */
+export function VaoParaOCofre({ texto }: { texto: string }) {
+  const achados = vaoParaOCofre(texto)
+  if (achados === null) return <Aviso erro>Há || sem par numa linha: o envio será recusado. Feche as barras ou use um bloco de Código.</Aviso>
+  if (!achados.length) return null
+  return (
+    <Aviso>
+      Ao enviar, vai para o cofre como senha:{' '}
+      {achados.map((a, i) => (
+        <span key={i}>
+          {i > 0 && ', '}
+          <code>{a.valor}</code>
+          {a.nome && ` (${a.nome})`}
+        </span>
+      ))}
+      . Se não for senha, ponha o trecho num bloco de Código.
+    </Aviso>
+  )
+}
+
+/** Campo pedido quando o canal é aberto e há senha nova: quem poderá mostrá-la. */
+export function QuemVeASenha({ valor, mudar, id }: { valor: string; mudar: (v: string) => void; id: string }) {
+  return (
+    <>
+      <label htmlFor={id}>Quem pode ver a senha (grupo do AD)</label>
+      <input id={id} value={valor} onChange={(e) => mudar(e.target.value)} autoComplete="off" />
+    </>
+  )
+}
+
+export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }: {
+  chave: string
+  inicial: Rascunho
+  id?: number
+  canalId: number
+  comMotivo?: boolean
+  salvo: (r: Salvo) => void
+  /** `descartar` falso: fecha guardando o rascunho (Esc). */
+  fechar: (descartar: boolean) => void
+}) {
+  const { categorias, atualizar } = useContext(App)
+  const [r, setR] = useState(() => rascunhos.get(chave) ?? inicial)
+  const [markdown, setMarkdown] = useState<string>()
+  const [falha, setFalha] = useState<ErroApi>()
+  const [enviando, setEnviando] = useState(false)
+  const [ignoradas, setIgnoradas] = useState<string[]>([])
+  const [avisar, setAvisar] = useState(false)
+  const [removido, setRemovido] = useState<{ b: BlocoEd; i: number }>()
+  const [menu, setMenu] = useState<number>()
+  const [focar, setFocar] = useState<number>()
+  const form = useRef<HTMLFormElement>(null)
+
+  const conteudo = markdown ?? serializar(r.blocos)
+  const canal = acharCanal(categorias, canalId)?.canal
+  const soTexto = markdown ?? r.blocos.filter((b) => b.tipo === 'texto' || b.tipo === 'campos').map((b) => b.bruto).join('\n')
+  const temSenhaNova = r.blocos.some((b) => b.tipo === 'senha' && b.valor) || !!vaoParaOCofre(soTexto)?.length
+  const pedeGrupo = (temSenhaNova && !canal?.restrito) || falha?.corpo.campo === 'grupo_segredo'
+  const linhas = conteudo.split('\n')
+  const claras = suspeitas(conteudo).filter((n) => !ignoradas.includes(linhas[n]))
+  const conflito = falha?.status === 409 ? falha.corpo.atual : undefined
+
+  function guardar(novo: Rascunho) {
+    rascunhos.set(chave, novo)
+    setR(novo)
+  }
+  const blocos = (lista: BlocoEd[]) => guardar({ ...r, blocos: lista })
+  const trocar = (i: number, b: BlocoEd) => blocos(r.blocos.map((x, j) => (j === i ? b : x)))
+
+  useEffect(() => {
+    if (focar === undefined) return
+    form.current?.querySelector<HTMLElement>(`[data-bloco="${focar}"] :is(textarea, input)`)?.focus()
+    setFocar(undefined)
+  }, [focar, r.blocos])
+
+  function inserir(i: number, ...novos: Bloco[]) {
+    const lista = [...r.blocos]
+    const chaveados = novos.map(comChave)
+    lista.splice(i, 0, ...chaveados)
+    blocos(lista)
+    setFocar(chaveados[0].k)
+  }
+  function tipar(i: number, tipo: Bloco['tipo']) {
+    const b = comChave(VAZIOS[tipo]())
+    trocar(i, b)
+    setMenu(undefined)
+    setFocar(b.k)
+  }
+  function mover(i: number, passo: -1 | 1) {
+    const lista = [...r.blocos]
+    const j = i + passo
+    if (j < 0 || j >= lista.length) return
+    ;[lista[i], lista[j]] = [lista[j], lista[i]]
+    blocos(lista)
+  }
+  function remover(i: number) {
+    setRemovido({ b: r.blocos[i], i })
+    blocos(r.blocos.filter((_, j) => j !== i))
+  }
+
+  async function salvar() {
+    if (claras.length) return setAvisar(true)
+    setEnviando(true)
+    setFalha(undefined)
+    const corpo = { titulo: r.titulo.trim(), conteudo: conteudo.replace(/\n*$/, r.cauda), // salvar sem mexer não muda um caractere
+      resumo: r.resumo, grupo_segredo: r.grupo || null }
+    try {
+      const resposta = id
+        ? await api<Salvo>('POST', `/documentos/${id}/revisoes`, { ...corpo, base_numero: r.base })
+        : await api<Salvo>('POST', '/documentos', { ...corpo, tipo: 'registro', canal_id: canalId })
+      rascunhos.delete(chave)
+      atualizar()
+      salvo(resposta)
+    } catch (x) {
+      setFalha(x instanceof ErroApi ? x : new ErroApi(0, { erro: 'algo falhou' }))
+      setEnviando(false)
+    }
+  }
+
+  return (
+    <form
+      ref={form}
+      className="editor"
+      aria-label={id ? `Editar ${inicial.titulo}` : 'Nova informação'}
+      onSubmit={(e) => {
+        e.preventDefault()
+        void salvar()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (menu !== undefined) setMenu(undefined)
+          else fechar(false)
+        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          void salvar()
+        }
+      }}
+    >
+      <label htmlFor={`${chave}-titulo`}>Título</label>
+      <input
+        id={`${chave}-titulo`}
+        value={r.titulo}
+        onChange={(e) => guardar({ ...r, titulo: e.target.value })}
+        onKeyDown={(e) => e.key === 'Enter' && !e.ctrlKey && !e.metaKey && (e.preventDefault(), setFocar(r.blocos[0]?.k))}
+        required
+        maxLength={300}
+        autoFocus
+      />
+
+      {conflito && (
+        <section aria-label="Conflito">
+          <Aviso erro>
+            {nome(conflito.autor)} salvou a revisão {conflito.numero} enquanto você editava. O seu texto continua abaixo.
+            Compare: <b>−</b> só na versão atual, <b>+</b> só no seu texto.
+            {conflito.titulo !== r.titulo && <> O título atual é “{conflito.titulo}”.</>}
+          </Aviso>
+          <Diff blocos={comparar(conflito.conteudo, mascarar(conteudo))} />
+          <div className="acoes">
+            <button type="button" onClick={() => (guardar({ ...r, base: conflito.numero }), setFalha(undefined))}>
+              Continuar sobre a versão atual
+            </button>
+          </div>
+        </section>
+      )}
+
+      {markdown !== undefined ? (
+        <>
+          <label htmlFor={`${chave}-md`}>Markdown</label>
+          <textarea
+            id={`${chave}-md`}
+            className="mono"
+            rows={12}
+            value={markdown}
+            onChange={(e) => {
+              setMarkdown(e.target.value)
+              guardar({ ...r, blocos: analisar(e.target.value).map(comChave) })
+            }}
+          />
+        </>
+      ) : (
+        r.blocos.map((b, i) => (
+          <fieldset
+            key={b.k}
+            data-bloco={b.k}
+            className="bloco"
+            onKeyDown={(e) => {
+              if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                e.preventDefault()
+                mover(i, e.key === 'ArrowUp' ? -1 : 1)
+                setFocar(b.k)
+              }
+            }}
+          >
+            <legend>{NOMES[b.tipo]}</legend>
+            <div className="bloco-acoes">
+              <button type="button" aria-label={`Subir bloco ${i + 1}`} disabled={i === 0} onClick={() => mover(i, -1)}>↑</button>
+              <button type="button" aria-label={`Descer bloco ${i + 1}`} disabled={i === r.blocos.length - 1} onClick={() => mover(i, 1)}>↓</button>
+              <button type="button" aria-label={`Remover bloco ${i + 1}`} onClick={() => remover(i)}>Remover</button>
+            </div>
+            <Campos
+              b={b}
+              n={i + 1}
+              trocar={(novo) => trocar(i, novo)}
+              depois={(tipo) => inserir(i + 1, VAZIOS[tipo]())}
+              abrirMenu={() => setMenu(b.k)}
+              colar={(colados) => {
+                const lista = [...r.blocos]
+                const vazio = b.tipo === 'texto' && !b.texto
+                const chaveados = colados.map(comChave)
+                lista.splice(vazio ? i : i + 1, vazio ? 1 : 0, ...chaveados)
+                blocos(lista)
+              }}
+            />
+            {menu === b.k && (
+              <div className="acoes" role="group" aria-label="Tipo do bloco">
+                {(Object.keys(NOMES) as Bloco['tipo'][]).map((t, j) => (
+                  <button key={t} type="button" autoFocus={j === 0} onClick={() => tipar(i, t)}>{NOMES[t]}</button>
+                ))}
+              </div>
+            )}
+          </fieldset>
+        ))
+      )}
+
+      {removido && (
+        <Aviso>
+          Bloco removido.{' '}
+          <button
+            type="button"
+            onClick={() => {
+              const lista = [...r.blocos]
+              lista.splice(removido.i, 0, removido.b)
+              blocos(lista)
+              setRemovido(undefined)
+            }}
+          >
+            Desfazer
+          </button>
+        </Aviso>
+      )}
+
+      <div className="acoes">
+        {markdown === undefined &&
+          (Object.keys(NOMES) as Bloco['tipo'][]).map((t) => (
+            <button key={t} type="button" onClick={() => inserir(r.blocos.length, VAZIOS[t]())}>+ {NOMES[t]}</button>
+          ))}
+        <button type="button" className="ligacao" onClick={() => setMarkdown(markdown === undefined ? serializar(r.blocos) : undefined)}>
+          {markdown === undefined ? 'Editar em Markdown' : 'Voltar aos blocos'}
+        </button>
+      </div>
+
+      {comMotivo && (
+        <>
+          <label htmlFor={`${chave}-motivo`}>Motivo da mudança (opcional)</label>
+          <input id={`${chave}-motivo`} value={r.resumo} onChange={(e) => guardar({ ...r, resumo: e.target.value })} maxLength={1000} />
+        </>
+      )}
+      <VaoParaOCofre texto={soTexto} />
+      {pedeGrupo && <QuemVeASenha id={`${chave}-grupo`} valor={r.grupo} mudar={(grupo) => guardar({ ...r, grupo })} />}
+      {avisar &&
+        claras.map((n) => (
+          <Aviso erro key={n}>
+            Parece senha em claro: <code>{linhas[n].split(':')[0]}: ••••</code>{' '}
+            <button
+              type="button"
+              onClick={() => {
+                const novo = esconder(conteudo, n)
+                if (markdown !== undefined) setMarkdown(novo)
+                guardar({ ...r, blocos: analisar(novo).map(comChave) })
+              }}
+            >
+              Guardar no cofre
+            </button>{' '}
+            <button type="button" onClick={() => setIgnoradas([...ignoradas, linhas[n]])}>Não é senha</button>
+          </Aviso>
+        ))}
+      {falha && !conflito && (
+        <Aviso erro>
+          {explicar(falha)} {falha.corpo.campo && falha.corpo.campo !== 'grupo_segredo' && <Link para="/segredos">Ir para Segredos</Link>}
+        </Aviso>
+      )}
+      <div className="acoes">
+        <button className="principal" disabled={enviando || !!conflito}>{id ? 'Salvar' : 'Enviar'}</button>
+        <button
+          type="button"
+          onClick={() => {
+            if (sujo(r) && !confirm('Descartar o que não foi salvo?')) return
+            rascunhos.delete(chave)
+            fechar(true)
+          }}
+        >
+          Cancelar
+        </button>
+        <span className="discreto">Ctrl+Enter envia</span>
+      </div>
+    </form>
+  )
+}
+
+function Campos({ b, n, trocar, depois, abrirMenu, colar }: {
+  b: BlocoEd
+  n: number
+  trocar: (b: BlocoEd) => void
+  depois: (tipo: Bloco['tipo']) => void
+  abrirMenu: () => void
+  colar: (b: Bloco[]) => void
+}) {
+  const enter = (e: React.KeyboardEvent, fazer: () => void) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      fazer()
+    }
+  }
+  if (b.tipo === 'texto')
+    return (
+      <textarea
+        aria-label={`Texto do bloco ${n}`}
+        rows={Math.min(Math.max(b.texto.split('\n').length, 2), 16)}
+        value={b.texto}
+        placeholder="/ escolhe o tipo do bloco"
+        onChange={(e) => trocar(mudar(b, { texto: e.target.value }))}
+        onKeyDown={(e) => {
+          if (e.key === '/' && !b.texto) {
+            e.preventDefault()
+            abrirMenu()
+          } else if (b.texto.endsWith('\n') && e.currentTarget.selectionStart === b.texto.length) {
+            // Enter numa linha vazia no fim abre o próximo bloco.
+            enter(e, () => {
+              trocar(mudar(b, { texto: b.texto.replace(/\n+$/, '') }))
+              depois('texto')
+            })
+          }
+        }}
+        onPaste={(e) => {
+          const texto = e.clipboardData.getData('text')
+          if (!pareceFicha(texto)) return
+          e.preventDefault()
+          colar(deFicha(texto))
+        }}
+      />
+    )
+  if (b.tipo === 'codigo')
+    return (
+      <>
+        <input aria-label={`Linguagem do bloco ${n}`} placeholder="linguagem (opcional)" value={b.linguagem} onChange={(e) => trocar(mudar(b, { linguagem: e.target.value.replace(/[`\n]/g, '') }))} />
+        <textarea aria-label={`Código do bloco ${n}`} className="mono" rows={Math.min(Math.max(b.codigo.split('\n').length, 3), 16)} value={b.codigo} onChange={(e) => trocar(mudar(b, { codigo: e.target.value }))} />
+      </>
+    )
+  if (b.tipo === 'senha')
+    return (
+      <div className="par">
+        <input aria-label={`Nome da senha do bloco ${n}`} value={b.nome} onChange={(e) => trocar(mudar(b, { nome: e.target.value.replace(/[:|]/g, '') }))} />
+        <input
+          aria-label={`Valor da senha do bloco ${n}`}
+          type="password"
+          autoComplete="new-password"
+          value={b.valor}
+          placeholder={b.marcador ? 'guardada no cofre; digite para trocar' : 'vai para o cofre'}
+          onChange={(e) => trocar(mudar(b, { valor: e.target.value.replace(/\|/g, '') }))}
+          onKeyDown={(e) => enter(e, () => depois('texto'))}
+        />
+      </div>
+    )
+  const campo = (i: number, parte: Partial<{ nome: string; valor: string }>) =>
+    trocar(mudar(b, { campos: b.campos.map((c, j) => (j === i ? { ...c, ...parte } : c)) }))
+  const novaLinha = (e: React.KeyboardEvent<HTMLInputElement>) =>
+    enter(e, () => {
+      const form = e.currentTarget.closest('fieldset')!
+      trocar(mudar(b, { campos: [...b.campos, { nome: '', valor: '' }] }))
+      requestAnimationFrame(() => [...form.querySelectorAll<HTMLInputElement>('.par input:first-child')].at(-1)?.focus())
+    })
+  return (
+    <>
+      {b.campos.map((c, i) => (
+        <div className="par" key={i}>
+          <input aria-label={`Nome do campo ${i + 1} do bloco ${n}`} placeholder="Campo" value={c.nome} onChange={(e) => campo(i, { nome: e.target.value.replace(/:/g, '') })} onKeyDown={novaLinha} />
+          <input aria-label={`Valor do campo ${i + 1} do bloco ${n}`} placeholder="Valor" value={c.valor} onChange={(e) => campo(i, { valor: e.target.value })} onKeyDown={novaLinha} />
+        </div>
+      ))}
+      <button type="button" className="ligacao" onClick={() => trocar(mudar(b, { campos: [...b.campos, { nome: '', valor: '' }] }))}>+ campo</button>
+    </>
+  )
+}
+
+/** Editor de uma informação que já existe: busca a versão atual e abre sobre ela. */
+export function rascunhoDeDocumento(d: Documento) {
+  return rascunhoDe(d.titulo, d.conteudo, d.numero)
+}

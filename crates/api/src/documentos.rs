@@ -10,15 +10,17 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use lastro_core::{diff, sanitizador, wikilinks};
+use lastro_core::{diff, ocultos, sanitizador, wikilinks};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use crate::{
+    acesso::Visao,
     erro::{Consulta, Corpo, Erro, codigo},
     estado::Estado,
-    sessao::{Autenticado, auditar},
+    segredos::{encontrada_em, novo_id},
+    sessao::{Autenticado, Sessao, auditar},
 };
 
 type Resposta = Result<Json<Value>, Erro>;
@@ -84,6 +86,160 @@ pub async fn sanitizar(
         return Err(Erro::MuitasTentativas);
     }
     Ok(())
+}
+
+/// Registra um palpite sobre senha alheia: conta no mesmo limite das recusas.
+pub async fn contar_palpite(estado: &Estado, ator: i64) -> Result<(), Erro> {
+    no_limite(estado, ator, true);
+    auditar(estado, Some(ator), "senha.encontrada", json!({})).await
+}
+
+/// Um `||valor||` que vai virar segredo.
+struct Oculto {
+    id: String,
+    valor: String,
+    rotulo: String,
+}
+
+/// Troca cada `||valor||` do conteúdo por `{{secret:id}}`. Nada vai ao cofre aqui.
+fn ocultar(texto: &mut Texto) -> Result<Vec<Oculto>, Erro> {
+    for outro in [&texto.titulo, &texto.resumo] {
+        if ocultos::achar(outro).map_or(true, |a| !a.is_empty()) {
+            return Err(Erro::Invalido(
+                "use || || só no conteúdo, não no título nem no motivo",
+            ));
+        }
+    }
+    let achados = ocultos::achar(&texto.conteudo).map_err(|_| {
+        Erro::Invalido(
+            "há || sem par numa linha; feche as barras ou ponha o trecho num bloco de código",
+        )
+    })?;
+    let mut novos = Vec::new();
+    for o in achados.into_iter().rev() {
+        if o.valor.len() > 10_000 {
+            return Err(Erro::Invalido("senha longa demais"));
+        }
+        let id = novo_id()?;
+        texto
+            .conteudo
+            .replace_range(o.inicio..o.fim, &format!("{{{{secret:{id}}}}}"));
+        let nome = if o.nome.is_empty() {
+            "Senha".into()
+        } else {
+            o.nome
+        };
+        let rotulo = format!("{nome} · {}", texto.titulo)
+            .chars()
+            .take(200)
+            .collect();
+        novos.push(Oculto {
+            id,
+            valor: o.valor,
+            rotulo,
+        });
+    }
+    novos.reverse();
+    // O mesmo valor escrito fora das barras ficaria em claro. Abaixo de 4 caracteres o acaso domina.
+    for o in novos.iter().filter(|o| o.valor.chars().count() >= 4) {
+        for (campo, t) in [
+            ("titulo", &texto.titulo),
+            ("conteudo", &texto.conteudo),
+            ("resumo", &texto.resumo),
+        ] {
+            if t.contains(&o.valor) {
+                return Err(Erro::PareceSenha(campo));
+            }
+        }
+    }
+    Ok(novos)
+}
+
+/// Quem pode ver os segredos novos: o grupo do canal ou, em canal aberto, o que a pessoa escolheu.
+async fn grupo_dos_segredos(
+    estado: &Estado,
+    sessao: &Sessao,
+    do_canal: Option<String>,
+    escolhido: Option<&str>,
+) -> Result<String, Erro> {
+    estado.cfg.cofre.disponivel().await.map_err(|_| {
+        Erro::Indisponivel(
+            "cofre indisponível: a senha entre || || não foi guardada e nada foi salvo",
+        )
+    })?;
+    let grupo = do_canal
+        .or_else(|| {
+            escolhido
+                .map(str::trim)
+                .filter(|g| !g.is_empty() && g.len() <= 200)
+                .map(String::from)
+        })
+        .ok_or(Erro::EscolherGrupo)?;
+    if !sessao.pertence(&grupo) {
+        return Err(Erro::Proibido);
+    }
+    Ok(grupo)
+}
+
+/// Cofre antes de qualquer texto: se o banco falhar depois, sobra um valor órfão, nunca o inverso.
+async fn guardar_no_cofre(estado: &Estado, novos: &[Oculto]) -> Result<(), Erro> {
+    for o in novos {
+        estado
+            .cfg
+            .cofre
+            .gravar(&o.id, &o.valor)
+            .await
+            .map_err(|e| {
+                eprintln!("{}", e.0);
+                Erro::Indisponivel("o cofre falhou: a senha não foi guardada e nada foi salvo")
+            })?;
+    }
+    Ok(())
+}
+
+async fn inserir_segredos(
+    estado: &Estado,
+    conexao: &mut PgConnection,
+    novos: &[Oculto],
+    grupo: &str,
+    canal: i64,
+    autor: i64,
+) -> Result<(), sqlx::Error> {
+    for o in novos {
+        let impressao = sanitizador::impressao(&estado.cfg.chave_hmac, &o.valor);
+        sqlx::query(
+            "INSERT INTO segredos (id, rotulo, tipo, caminho_cofre, grupo_leitura, impressoes, criado_por, alterado_por, canal_id)
+             VALUES ($1, $2, 'senha', $1, $3, $4, $5, $5, $6)",
+        )
+        .bind(&o.id)
+        .bind(&o.rotulo)
+        .bind(grupo)
+        .bind(impressao.into_iter().collect::<Vec<_>>())
+        .bind(autor)
+        .bind(canal)
+        .execute(&mut *conexao)
+        .await?;
+    }
+    Ok(())
+}
+
+/// O que a resposta diz de cada segredo novo: onde o valor já estava escrito.
+async fn relatar(
+    estado: &Estado,
+    visao: &Visao,
+    autor: i64,
+    novos: &[Oculto],
+) -> Result<Vec<Value>, Erro> {
+    let mut itens = Vec::new();
+    for o in novos {
+        let mut item = encontrada_em(estado, visao, autor, &o.valor).await?;
+        item["id"] = o.id.clone().into();
+        item["protegida"] = sanitizador::impressao(&estado.cfg.chave_hmac, &o.valor)
+            .is_some()
+            .into();
+        itens.push(item);
+    }
+    Ok(itens)
 }
 
 struct Texto {
@@ -166,35 +322,46 @@ async fn gravar(
     Ok(())
 }
 
-async fn um(estado: &Estado, sql: &'static str, id: i64) -> Resposta {
+async fn um(estado: &Estado, visao: &Visao, sql: &'static str, id: i64) -> Resposta {
     let v: Option<Value> = sqlx::query_scalar(sql)
         .bind(id)
+        .bind(&visao.canais)
         .fetch_optional(&estado.cfg.pool)
         .await?;
     v.map(Json).ok_or(Erro::NaoEncontrado)
 }
 
-async fn buscar_atual(estado: &Estado, id: i64) -> Resposta {
+async fn buscar_atual(estado: &Estado, visao: &Visao, id: i64) -> Resposta {
     um(
         estado,
+        visao,
         "SELECT jsonb_build_object(
-            'id', d.id, 'tipo', d.tipo, 'espaco', d.espaco, 'arquivado_em', d.arquivado_em,
+            'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', c.espaco, 'arquivado_em', d.arquivado_em,
             'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo, 'resumo', r.resumo,
             'criada_em', r.criada_em,
             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo),
-            'links', (SELECT coalesce(jsonb_agg(jsonb_build_object('texto', l.texto_alvo, 'destino_id', l.destino_id)
+            'links', (SELECT coalesce(jsonb_agg(jsonb_build_object('texto', l.texto_alvo, 'destino_id',
+                        (SELECT a.id FROM documentos a WHERE lower(a.titulo) = lower(l.texto_alvo)
+                         AND a.canal_id = ANY($2) ORDER BY a.id LIMIT 1))
                         ORDER BY l.texto_alvo), '[]') FROM links l WHERE l.origem_id = d.id))
-          || CASE WHEN d.espaco = 'hermes' THEN jsonb_build_object('estado_revisao', d.estado_revisao) ELSE '{}' END
+          || CASE WHEN c.espaco = 'hermes' THEN jsonb_build_object('estado_revisao', d.estado_revisao) ELSE '{}' END
          FROM documentos d
+         JOIN canais c ON c.id = d.canal_id
          JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
          JOIN usuarios u ON u.id = r.autor_id
-         WHERE d.id = $1",
+         WHERE d.id = $1 AND d.canal_id = ANY($2)",
         id,
     )
     .await
 }
 
-async fn buscar_revisao(estado: &Estado, id: i64, numero: i32) -> Result<Value, Erro> {
+async fn buscar_revisao(
+    estado: &Estado,
+    visao: &Visao,
+    id: i64,
+    numero: i32,
+) -> Result<Value, Erro> {
+    visao.documento(estado, id).await?;
     let v: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object(
             'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo, 'resumo', r.resumo,
@@ -218,18 +385,37 @@ fn conteudo(revisao: &Value) -> &str {
 /// Grava uma edição ou restauração sobre `base`; base velha vira 409 com a versão atual.
 async fn nova_revisao(
     estado: &Estado,
+    sessao: &Sessao,
     id: i64,
     base: i32,
-    autor: i64,
-    texto: Texto,
+    mut texto: Texto,
+    grupo_segredo: Option<&str>,
     restaurada_de: Option<i32>,
 ) -> Result<(StatusCode, Json<Value>), Erro> {
-    let Json(atual) = buscar_atual(estado, id).await?;
+    let autor = sessao.usuario;
+    let visao = Visao::de(estado, sessao).await?;
+    let Json(atual) = buscar_atual(estado, &visao, id).await?;
+    let canal = atual["canal_id"].as_i64().unwrap_or_default();
+    let novos = ocultar(&mut texto)?;
     texto.validar(estado, autor).await?;
     if atual["numero"].as_i64() != Some(base.into()) {
         return Err(Erro::Conflito(atual));
     }
+    let mut grupo = String::new();
+    if !novos.is_empty() {
+        // Canal arquivado ainda aceita correção de texto; o grupo é o do canal, arquivado ou não.
+        let do_canal: Option<String> = sqlx::query_scalar(
+            "SELECT coalesce(c.grupo_leitura, g.grupo_leitura) FROM canais c
+             JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
+        )
+        .bind(canal)
+        .fetch_one(&estado.cfg.pool)
+        .await?;
+        grupo = grupo_dos_segredos(estado, sessao, do_canal, grupo_segredo).await?;
+        guardar_no_cofre(estado, &novos).await?;
+    }
     let mut tx = estado.cfg.pool.begin().await?;
+    inserir_segredos(estado, &mut tx, &novos, &grupo, canal, autor).await?;
     match gravar(
         &mut tx,
         id,
@@ -243,22 +429,27 @@ async fn nova_revisao(
     {
         Err(e) if codigo(&e).as_deref() == Some("DT409") => {
             drop(tx);
-            return Err(Erro::Conflito(buscar_atual(estado, id).await?.0));
+            return Err(Erro::Conflito(buscar_atual(estado, &visao, id).await?.0));
         }
         r => r?,
     }
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(json!({ "numero": base + 1 }))))
+    let segredos = relatar(estado, &visao, autor, &novos).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "numero": base + 1, "segredos": segredos })),
+    ))
 }
 
 #[derive(Deserialize)]
 pub struct Novo {
     tipo: String,
-    espaco: Option<String>,
+    canal_id: i64,
     titulo: String,
     conteudo: String,
     #[serde(default)]
     resumo: String,
+    grupo_segredo: Option<String>,
 }
 
 pub async fn criar(
@@ -266,31 +457,42 @@ pub async fn criar(
     eu: Autenticado,
     Corpo(n): Corpo<Novo>,
 ) -> Result<(StatusCode, Json<Value>), Erro> {
-    let espaco = n.espaco.unwrap_or_else(|| "humano".into());
-    if !["registro", "doc", "runbook"].contains(&n.tipo.as_str())
-        || !["humano", "hermes"].contains(&espaco.as_str())
-    {
-        return Err(Erro::Invalido("tipo ou espaço desconhecido"));
+    if !["registro", "doc", "runbook"].contains(&n.tipo.as_str()) {
+        return Err(Erro::Invalido("tipo desconhecido"));
     }
-    let texto = Texto {
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    let do_canal = visao.canal_para_escrita(&estado, n.canal_id).await?;
+    let mut texto = Texto {
         titulo: n.titulo,
         conteudo: n.conteudo,
         resumo: n.resumo,
     };
     let autor = eu.sessao.usuario;
+    let novos = ocultar(&mut texto)?;
     texto.validar(&estado, autor).await?;
+    let mut grupo = String::new();
+    if !novos.is_empty() {
+        grupo =
+            grupo_dos_segredos(&estado, &eu.sessao, do_canal, n.grupo_segredo.as_deref()).await?;
+        guardar_no_cofre(&estado, &novos).await?;
+    }
     let mut tx = estado.cfg.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO documentos (espaco, tipo, criado_por) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES ($1, $2, $3) RETURNING id",
     )
-    .bind(espaco)
+    .bind(n.canal_id)
     .bind(n.tipo)
     .bind(autor)
     .fetch_one(&mut *tx)
     .await?;
+    inserir_segredos(&estado, &mut tx, &novos, &grupo, n.canal_id, autor).await?;
     gravar(&mut tx, id, 0, autor, &texto, "", None).await?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "numero": 1 }))))
+    let segredos = relatar(&estado, &visao, autor, &novos).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "numero": 1, "segredos": segredos })),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -300,6 +502,7 @@ pub struct Edicao {
     conteudo: String,
     #[serde(default)]
     resumo: String,
+    grupo_segredo: Option<String>,
 }
 
 pub async fn editar(
@@ -313,7 +516,8 @@ pub async fn editar(
         conteudo: e.conteudo,
         resumo: e.resumo,
     };
-    nova_revisao(&estado, id, e.base_numero, eu.sessao.usuario, texto, None).await
+    let grupo = e.grupo_segredo.as_deref();
+    nova_revisao(&estado, &eu.sessao, id, e.base_numero, texto, grupo, None).await
 }
 
 #[derive(Deserialize)]
@@ -322,6 +526,7 @@ pub struct Restauracao {
     base_numero: i32,
     #[serde(default)]
     resumo: String,
+    grupo_segredo: Option<String>,
 }
 
 pub async fn restaurar(
@@ -330,7 +535,8 @@ pub async fn restaurar(
     Path(id): Path<i64>,
     Corpo(r): Corpo<Restauracao>,
 ) -> Result<(StatusCode, Json<Value>), Erro> {
-    let antiga = buscar_revisao(&estado, id, r.numero).await?;
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    let antiga = buscar_revisao(&estado, &visao, id, r.numero).await?;
     if antiga["expurgada"] == true {
         return Err(Erro::Invalido("revisão expurgada não pode ser restaurada"));
     }
@@ -339,45 +545,90 @@ pub async fn restaurar(
         conteudo: conteudo(&antiga).to_string(),
         resumo: r.resumo,
     };
+    let grupo = r.grupo_segredo.as_deref();
     nova_revisao(
         &estado,
+        &eu.sessao,
         id,
         r.base_numero,
-        eu.sessao.usuario,
         texto,
+        grupo,
         Some(r.numero),
     )
     .await
 }
 
 #[derive(Deserialize)]
+pub struct Mudanca {
+    canal_id: i64,
+}
+
+/// Move o documento entre canais; exige enxergar os dois.
+pub async fn mover(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Path(id): Path<i64>,
+    Corpo(m): Corpo<Mudanca>,
+) -> Result<StatusCode, Erro> {
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    visao.documento(&estado, id).await?;
+    visao.canal_para_escrita(&estado, m.canal_id).await?;
+    let mut tx = estado.cfg.pool.begin().await?;
+    let de: i64 = sqlx::query_scalar("SELECT canal_id FROM documentos WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if de != m.canal_id {
+        sqlx::query("UPDATE documentos SET canal_id = $2 WHERE id = $1")
+            .bind(id)
+            .bind(m.canal_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT auditar($1, 'documento.movido', 'documento:' || $2, $3)")
+            .bind(eu.sessao.usuario)
+            .bind(id)
+            .bind(json!({ "de": de, "para": m.canal_id }))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 pub struct Filtro {
     q: Option<String>,
     tipo: Option<String>,
+    canal: Option<i64>,
 }
 
 pub async fn listar(
     State(estado): State<Arc<Estado>>,
-    _eu: Autenticado,
+    eu: Autenticado,
     Consulta(f): Consulta<Filtro>,
 ) -> Resposta {
+    let visao = Visao::de(&estado, &eu.sessao).await?;
     let q = f.q.filter(|q| !q.trim().is_empty());
     let itens: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(item), '[]') FROM (
            SELECT jsonb_build_object(
-             'id', d.id, 'tipo', d.tipo, 'espaco', d.espaco, 'titulo', d.titulo,
+             'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', c.espaco, 'titulo', d.titulo,
              'arquivado_em', d.arquivado_em, 'atualizado_em', r.criada_em,
              'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo)) AS item
            FROM documentos d
            JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
            JOIN usuarios u ON u.id = r.autor_id
-           WHERE ($1::text IS NULL OR d.busca @@ websearch_to_tsquery('pt_sem_acento', $1))
+           JOIN canais c ON c.id = d.canal_id
+           WHERE d.canal_id = ANY($3) AND ($4::bigint IS NULL OR d.canal_id = $4)
+             AND ($1::text IS NULL OR d.busca @@ websearch_to_tsquery('pt_sem_acento', $1))
              AND ($2::text IS NULL OR d.tipo = $2)
            ORDER BY ts_rank(d.busca, websearch_to_tsquery('pt_sem_acento', coalesce($1, ''))) DESC, r.criada_em DESC
            LIMIT 200) t",
     )
     .bind(q)
     .bind(f.tipo)
+    .bind(&visao.canais)
+    .bind(f.canal)
     .fetch_one(&estado.cfg.pool)
     .await?;
     Ok(Json(json!({ "itens": itens })))
@@ -385,19 +636,22 @@ pub async fn listar(
 
 pub async fn atual(
     State(estado): State<Arc<Estado>>,
-    _eu: Autenticado,
+    eu: Autenticado,
     Path(id): Path<i64>,
 ) -> Resposta {
-    buscar_atual(&estado, id).await
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    buscar_atual(&estado, &visao, id).await
 }
 
 pub async fn historico(
     State(estado): State<Arc<Estado>>,
-    _eu: Autenticado,
+    eu: Autenticado,
     Path(id): Path<i64>,
 ) -> Resposta {
+    let visao = Visao::de(&estado, &eu.sessao).await?;
     um(
         &estado,
+        &visao,
         "SELECT jsonb_build_object('itens', (
            SELECT coalesce(jsonb_agg(jsonb_build_object(
              'numero', r.numero, 'titulo', r.titulo, 'resumo', r.resumo,
@@ -406,7 +660,7 @@ pub async fn historico(
              'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo))
              ORDER BY r.numero DESC), '[]')
            FROM revisoes r JOIN usuarios u ON u.id = r.autor_id WHERE r.documento_id = d.id))
-         FROM documentos d WHERE d.id = $1",
+         FROM documentos d WHERE d.id = $1 AND d.canal_id = ANY($2)",
         id,
     )
     .await
@@ -414,10 +668,11 @@ pub async fn historico(
 
 pub async fn revisao(
     State(estado): State<Arc<Estado>>,
-    _eu: Autenticado,
+    eu: Autenticado,
     Path((id, numero)): Path<(i64, i32)>,
 ) -> Resposta {
-    buscar_revisao(&estado, id, numero).await.map(Json)
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    buscar_revisao(&estado, &visao, id, numero).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -428,12 +683,13 @@ pub struct Intervalo {
 
 pub async fn diff(
     State(estado): State<Arc<Estado>>,
-    _eu: Autenticado,
+    eu: Autenticado,
     Path(id): Path<i64>,
     Consulta(i): Consulta<Intervalo>,
 ) -> Result<Json<diff::Diff>, Erro> {
-    let de = buscar_revisao(&estado, id, i.de).await?;
-    let ate = buscar_revisao(&estado, id, i.ate).await?;
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    let de = buscar_revisao(&estado, &visao, id, i.de).await?;
+    let ate = buscar_revisao(&estado, &visao, id, i.ate).await?;
     Ok(Json(diff::comparar(conteudo(&de), conteudo(&ate))))
 }
 
@@ -448,6 +704,8 @@ pub async fn arquivar(
     Path(id): Path<i64>,
     Corpo(a): Corpo<Arquivamento>,
 ) -> Result<StatusCode, Erro> {
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    visao.documento(&estado, id).await?;
     sqlx::query("SELECT arquivar_documento($1, $2, $3)")
         .bind(id)
         .bind(eu.sessao.usuario)

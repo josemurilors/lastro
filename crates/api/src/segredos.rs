@@ -1,6 +1,9 @@
 //! Cofre: o banco guarda rótulo e impressões; o valor só existe no OpenBao.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use axum::{
     Json,
@@ -12,7 +15,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    documentos::sanitizar,
+    acesso::Visao,
+    documentos::{contar_palpite, sanitizar},
     erro::{Corpo, Erro},
     estado::Estado,
     sessao::Autenticado,
@@ -26,46 +30,72 @@ fn validar_valor(valor: &str) -> Result<(), Erro> {
 }
 
 /// Documentos e revisões, antigas inclusive, que já têm a senha escrita. O filtro só barra o que
-/// vier depois; estas precisam de atenção. Não devolve texto algum, para não repetir a senha.
-async fn encontrada_em(estado: &Estado, valor: &str) -> Result<Value, Erro> {
+/// vier depois; estas precisam de atenção. Lista só o que a pessoa vê e conta os outros, sem nomes.
+/// Achar algum conta no limite de palpites: a resposta responde "este valor existe?".
+pub async fn encontrada_em(
+    estado: &Estado,
+    visao: &Visao,
+    ator: i64,
+    valor: &str,
+) -> Result<Value, Erro> {
     // shortcut: lê todo o histórico a cada cadastro; indexar quando passar de dezenas de MB.
-    let linhas: Vec<(i64, i32, String)> = sqlx::query_as(
-        "SELECT documento_id, numero, concat_ws(E'\\n', titulo, conteudo, resumo)
-         FROM revisoes WHERE expurgada_em IS NULL ORDER BY documento_id, numero",
+    let linhas: Vec<(i64, i32, bool, String)> = sqlx::query_as(
+        "SELECT r.documento_id, r.numero, d.canal_id = ANY($1),
+                concat_ws(E'\\n', r.titulo, r.conteudo, r.resumo)
+         FROM revisoes r JOIN documentos d ON d.id = r.documento_id
+         WHERE r.expurgada_em IS NULL ORDER BY r.documento_id, r.numero",
     )
+    .bind(&visao.canais)
     .fetch_all(&estado.cfg.pool)
     .await?;
     let valor = valor.to_string();
-    let achadas = tokio::task::spawn_blocking(move || {
-        let mut achadas: BTreeMap<i64, Vec<i32>> = BTreeMap::new();
-        for (documento, numero, _) in linhas
+    let (vistos, outros) = tokio::task::spawn_blocking(move || {
+        let mut vistos: BTreeMap<i64, Vec<i32>> = BTreeMap::new();
+        let mut outros = BTreeSet::new();
+        for (documento, numero, visivel, _) in linhas
             .iter()
-            .filter(|(_, _, texto)| sanitizador::aparece(&valor, texto))
+            .filter(|(_, _, _, texto)| sanitizador::aparece(&valor, texto))
         {
-            achadas.entry(*documento).or_default().push(*numero);
+            if *visivel {
+                vistos.entry(*documento).or_default().push(*numero);
+            } else {
+                outros.insert(*documento);
+            }
         }
-        achadas
+        (vistos, outros.len())
     })
     .await
     .map_err(|e| Erro::Interno(e.to_string()))?;
-    Ok(achadas
+    if !vistos.is_empty() || outros > 0 {
+        contar_palpite(estado, ator).await?;
+    }
+    let vistos: Vec<Value> = vistos
         .into_iter()
         .map(|(documento, numeros)| json!({ "documento_id": documento, "numeros": numeros }))
-        .collect())
+        .collect();
+    Ok(json!({ "encontrada_em": vistos, "encontrada_em_outros": outros }))
 }
 
-/// Grupo de leitura e caminho no cofre, já conferindo a permissão de quem pede.
-async fn permitido(estado: &Estado, eu: &Autenticado, id: &str) -> Result<String, Erro> {
-    let linha: Option<(String, String)> =
-        sqlx::query_as("SELECT grupo_leitura, caminho_cofre FROM segredos WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&estado.cfg.pool)
-            .await?;
-    let (grupo, caminho) = linha.ok_or(Erro::NaoEncontrado)?;
-    if !eu.sessao.pertence(&grupo) {
-        return Err(Erro::Proibido);
-    }
-    Ok(caminho)
+/// Id de 8 hexadecimais de um segredo novo.
+pub fn novo_id() -> Result<String, Erro> {
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).map_err(|e| Erro::Interno(e.to_string()))?;
+    Ok(format!("{:08x}", u32::from_le_bytes(bytes)))
+}
+
+/// Caminho no cofre. Segredo que a pessoa não alcança é 404, igual a inexistente.
+async fn permitido(estado: &Estado, visao: &Visao, id: &str) -> Result<String, Erro> {
+    sqlx::query_scalar(
+        "SELECT caminho_cofre FROM segredos WHERE id = $1
+         AND ($2 OR lower(grupo_leitura) = ANY($3)) AND (canal_id IS NULL OR canal_id = ANY($4))",
+    )
+    .bind(id)
+    .bind(visao.tudo)
+    .bind(&visao.grupos)
+    .bind(&visao.canais)
+    .fetch_optional(&estado.cfg.pool)
+    .await?
+    .ok_or(Erro::NaoEncontrado)
 }
 
 pub async fn listar(
@@ -73,18 +103,19 @@ pub async fn listar(
     eu: Autenticado,
 ) -> Result<Json<Value>, Erro> {
     estado.cfg.cofre.disponivel().await?;
-    let grupos: Vec<String> = eu.sessao.grupos.iter().map(|g| g.to_lowercase()).collect();
+    let visao = Visao::de(&estado, &eu.sessao).await?;
     let itens: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
             'id', s.id, 'rotulo', s.rotulo, 'tipo', s.tipo, 'grupo_leitura', s.grupo_leitura,
             'trocado_em', s.trocado_em, 'protegida', cardinality(s.impressoes) > 0,
-            'pode_revelar', $1 OR lower(s.grupo_leitura) = ANY($2),
             'alterado_por', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo))
             ORDER BY s.rotulo), '[]')
-         FROM segredos s JOIN usuarios u ON u.id = s.alterado_por",
+         FROM segredos s JOIN usuarios u ON u.id = s.alterado_por
+         WHERE ($1 OR lower(s.grupo_leitura) = ANY($2)) AND (s.canal_id IS NULL OR s.canal_id = ANY($3))",
     )
-    .bind(eu.sessao.guid.is_none())
-    .bind(grupos)
+    .bind(visao.tudo)
+    .bind(&visao.grupos)
+    .bind(&visao.canais)
     .fetch_one(&estado.cfg.pool)
     .await?;
     Ok(Json(json!({ "itens": itens })))
@@ -129,9 +160,7 @@ pub async fn criar(
         return Err(Erro::PareceSenha("rotulo"));
     }
 
-    let mut bytes = [0u8; 4];
-    getrandom::fill(&mut bytes).map_err(|e| Erro::Interno(e.to_string()))?;
-    let id = format!("{:08x}", u32::from_le_bytes(bytes));
+    let id = novo_id()?;
     // Cofre antes da linha: se o banco falhar sobra um valor órfão, nunca um segredo sem valor.
     estado.cfg.cofre.gravar(&id, &n.valor).await?;
     let protegida = impressao.is_some();
@@ -148,12 +177,11 @@ pub async fn criar(
     .execute(&estado.cfg.pool)
     .await?;
     let placeholder = format!("{{{{secret:{id}}}}}");
-    let corpo = json!({
-        "id": id,
-        "placeholder": placeholder,
-        "protegida": protegida,
-        "encontrada_em": encontrada_em(&estado, &n.valor).await?,
-    });
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    let mut corpo = encontrada_em(&estado, &visao, eu.sessao.usuario, &n.valor).await?;
+    corpo["id"] = id.into();
+    corpo["placeholder"] = placeholder.into();
+    corpo["protegida"] = protegida.into();
     Ok((StatusCode::CREATED, Json(corpo)))
 }
 
@@ -170,7 +198,10 @@ pub async fn trocar(
 ) -> Result<Json<Value>, Erro> {
     estado.cfg.cofre.disponivel().await?;
     validar_valor(&t.valor)?;
-    let caminho = permitido(&estado, &eu, &id).await?;
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    let caminho = permitido(&estado, &visao, &id).await?;
+    // Trocar também responde onde o valor aparece: respeita o limite de palpites.
+    sanitizar(&estado, eu.sessao.usuario, &[]).await?;
     let impressao = sanitizador::impressao(&estado.cfg.chave_hmac, &t.valor);
     let protegida = impressao.is_some();
     // Impressão antes do cofre: uma falha no meio só deixa uma impressão a mais.
@@ -183,9 +214,9 @@ pub async fn trocar(
     .execute(&estado.cfg.pool)
     .await?;
     estado.cfg.cofre.gravar(&caminho, &t.valor).await?;
-    Ok(Json(
-        json!({ "protegida": protegida, "encontrada_em": encontrada_em(&estado, &t.valor).await? }),
-    ))
+    let mut corpo = encontrada_em(&estado, &visao, eu.sessao.usuario, &t.valor).await?;
+    corpo["protegida"] = protegida.into();
+    Ok(Json(corpo))
 }
 
 pub async fn revelar(
@@ -194,7 +225,8 @@ pub async fn revelar(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Erro> {
     estado.cfg.cofre.disponivel().await?;
-    let caminho = permitido(&estado, &eu, &id).await?;
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    let caminho = permitido(&estado, &visao, &id).await?;
     if !eu.sessao.confirmado() {
         return Err(Erro::ConfirmarSenha);
     }

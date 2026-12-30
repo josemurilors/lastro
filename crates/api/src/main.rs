@@ -1,6 +1,8 @@
 //! `lastro servir` sobe o HTTP; `migrar` aplica as migrations como `lastro_dono`;
 //! `conta-local <login>` imprime o conteúdo do arquivo `segredos/conta_local`.
 
+mod acesso;
+mod canais;
 mod consultas;
 mod documentos;
 mod erro;
@@ -24,7 +26,7 @@ use axum::{
     http::{HeaderValue, header},
     middleware::map_response,
     response::Response,
-    routing::{get, post, put},
+    routing::get,
 };
 use lastro_vault::Cofre;
 use sqlx::{
@@ -41,38 +43,51 @@ use crate::{
 
 type Falha = Box<dyn std::error::Error>;
 
+/// Declara as rotas de `/api` e a lista delas, para a matriz de permissão falhar quando entrar
+/// rota sem caso.
+macro_rules! rotas {
+    ($($caminho:literal => $($metodo:ident $funcao:path),+;)*) => {
+        #[cfg(test)]
+        pub const ROTAS: &[(&str, &str)] = &[$($((stringify!($metodo), $caminho)),+),*];
+
+        fn rotas() -> Router<Arc<Estado>> {
+            Router::new()$(.route($caminho, {
+                let r = axum::routing::MethodRouter::new();
+                $(let r = r.$metodo($funcao);)+
+                r
+            }))*
+        }
+    };
+}
+
+rotas! {
+    "/config" => get consultas::config;
+    "/sessao" => post sessao::entrar, get sessao::quem_sou, delete sessao::sair;
+    "/sessao/local" => post sessao::entrar_local;
+    "/sessao/confirmar" => post sessao::confirmar;
+    "/feed" => get consultas::feed;
+    "/auditoria" => get consultas::auditoria;
+    "/usuarios" => get consultas::usuarios;
+    "/canais" => get canais::listar, post canais::criar_canal;
+    "/canais/{id}" => put canais::alterar_canal;
+    "/canais/{id}/informacoes" => get canais::informacoes;
+    "/categorias" => post canais::criar_categoria;
+    "/categorias/{id}" => put canais::alterar_categoria;
+    "/documentos" => get documentos::listar, post documentos::criar;
+    "/documentos/{id}" => get documentos::atual;
+    "/documentos/{id}/revisoes" => get documentos::historico, post documentos::editar;
+    "/documentos/{id}/revisoes/{numero}" => get documentos::revisao;
+    "/documentos/{id}/diff" => get documentos::diff;
+    "/documentos/{id}/restaurar" => post documentos::restaurar;
+    "/documentos/{id}/arquivado" => put documentos::arquivar;
+    "/documentos/{id}/canal" => put documentos::mover;
+    "/segredos" => get segredos::listar, post segredos::criar;
+    "/segredos/{id}/valor" => put segredos::trocar;
+    "/segredos/{id}/revelar" => post segredos::revelar;
+}
+
 fn app(estado: Arc<Estado>, estaticos: &Path) -> Router {
-    let api = Router::new()
-        .route(
-            "/sessao",
-            post(sessao::entrar)
-                .get(sessao::quem_sou)
-                .delete(sessao::sair),
-        )
-        .route("/sessao/local", post(sessao::entrar_local))
-        .route("/sessao/confirmar", post(sessao::confirmar))
-        .route("/feed", get(consultas::feed))
-        .route("/auditoria", get(consultas::auditoria))
-        .route("/usuarios", get(consultas::usuarios))
-        .route(
-            "/documentos",
-            get(documentos::listar).post(documentos::criar),
-        )
-        .route("/documentos/{id}", get(documentos::atual))
-        .route(
-            "/documentos/{id}/revisoes",
-            get(documentos::historico).post(documentos::editar),
-        )
-        .route(
-            "/documentos/{id}/revisoes/{numero}",
-            get(documentos::revisao),
-        )
-        .route("/documentos/{id}/diff", get(documentos::diff))
-        .route("/documentos/{id}/restaurar", post(documentos::restaurar))
-        .route("/documentos/{id}/arquivado", put(documentos::arquivar))
-        .route("/segredos", get(segredos::listar).post(segredos::criar))
-        .route("/segredos/{id}/valor", put(segredos::trocar))
-        .route("/segredos/{id}/revelar", post(segredos::revelar))
+    let api = rotas()
         .fallback(|| async { Erro::NaoEncontrado })
         .layer(map_response(|mut r: Response| async {
             r.headers_mut()

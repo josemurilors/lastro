@@ -1,0 +1,134 @@
+import { type ReactNode, useContext, useEffect, useState } from 'react'
+import { api, type Canal, type Categoria, type Item } from './api'
+import type { Alvo } from './admin'
+import { enderecoDo } from './canais'
+import { Cadeado } from './canal'
+import { Dialogo, Link, Situacao, useDados } from './comum'
+import { App } from './contexto'
+import { ir } from './rota'
+
+export function Lateral({ canalAtual, caminho, sair, foi, administrar }: {
+  canalAtual?: number
+  caminho: string
+  sair: () => void
+  foi: () => void
+  administrar: (a: Alvo) => void
+}) {
+  const { eu, categorias, versao } = useContext(App)
+  const [q, setQ] = useState('')
+  const [termo, setTermo] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setTermo(q.trim()), 250)
+    return () => clearTimeout(t)
+  }, [q])
+
+  const item = (para: string, conteudo: ReactNode, atual = caminho === para) => (
+    <Link className="item" para={para} onClick={foi} aria-current={atual ? 'page' : undefined}>
+      {conteudo}
+    </Link>
+  )
+  const canal = (c: Canal) => (
+    <li key={c.id}>
+      {item(
+        enderecoDo(c),
+        <>
+          {c.restrito ? <Cadeado /> : <span aria-hidden="true">#</span>} {c.nome}
+          {c.arquivado_em && ' (arquivado)'}
+        </>,
+        c.id === canalAtual && !/^\/(novidades|segredos|pessoas)/.test(caminho),
+      )}
+    </li>
+  )
+  const visiveis = (g: Categoria, espaco: Canal['espaco']) =>
+    g.canais.filter((c) => c.espaco === espaco && (!c.arquivado_em || eu.admin))
+  const hermes = categorias.flatMap((g) => visiveis(g, 'hermes'))
+
+  return (
+    <nav className="lateral" aria-label="Canais e seções">
+      <label htmlFor="busca" className="so-leitor">Buscar</label>
+      <input id="busca" type="search" placeholder="Buscar ( / )" value={q} onChange={(e) => setQ(e.target.value)} />
+      {termo ? (
+        <Achados termo={termo} versao={versao} item={item} />
+      ) : (
+        <>
+          {item('/novidades', 'Novidades')}
+          {categorias.filter((g) => !g.arquivada_em || eu.admin).map((g) => (
+            <div className="grupo" key={g.id}>
+              <details open>
+                <summary>
+                  {g.nome}
+                  {g.grupo_leitura && <> <Cadeado /></>}
+                </summary>
+                <ul>{visiveis(g, 'humano').map(canal)}</ul>
+              </details>
+              {eu.admin && (
+                <span className="grupo-acoes">
+                  <button type="button" aria-label={`Novo canal em ${g.nome}`} onClick={() => administrar({ novo: 'canal', grupo: g })}>+</button>
+                  <button type="button" aria-label={`Editar o grupo ${g.nome}`} onClick={() => administrar({ grupo: g })}>⋯</button>
+                </span>
+              )}
+            </div>
+          ))}
+          {eu.admin && <button type="button" className="ligacao" onClick={() => administrar({ novo: 'grupo' })}>+ Novo grupo</button>}
+          {hermes.length > 0 && (
+            <section aria-labelledby="hermes">
+              <h2 id="hermes" className="hermes">◇ hermes</h2>
+              <ul>{hermes.map(canal)}</ul>
+            </section>
+          )}
+        </>
+      )}
+      <div className="rodape">
+        {item('/segredos', 'Segredos')}
+        {item('/pessoas', 'Pessoas')}
+        <div className="etiqueta">{eu.login}{eu.tipo === 'local' && ' · conta local'}</div>
+        <button type="button" onClick={sair}>Sair</button>
+      </div>
+    </nav>
+  )
+}
+
+function Achados({ termo, versao, item }: { termo: string; versao: number; item: (para: string, c: ReactNode) => ReactNode }) {
+  const { dados, erro, recarregar } = useDados(() => api<{ itens: Item[] }>('GET', `/documentos?q=${encodeURIComponent(termo)}`), `${termo} ${versao}`)
+  if (!dados) return <Situacao dados={dados} erro={erro} repetir={recarregar} />
+  return (
+    <section aria-label="Resultado da busca">
+      {dados.itens.length ? (
+        <ul>{dados.itens.map((d) => <li key={d.id}>{item(`/documentos/${d.id}`, d.arquivado_em ? `${d.titulo} (arquivado)` : d.titulo)}</li>)}</ul>
+      ) : (
+        <p className="discreto" role="status">Nada achado.</p>
+      )}
+    </section>
+  )
+}
+
+/** `Ctrl+K`: troca de canal pelo nome. */
+export function TrocaRapida({ fechar, foi }: { fechar: () => void; foi: () => void }) {
+  const { categorias } = useContext(App)
+  const [q, setQ] = useState('')
+  const achados = categorias
+    .flatMap((g) => g.canais.filter((c) => !c.arquivado_em).map((c) => ({ g, c })))
+    .filter(({ g, c }) => `${c.nome} ${g.nome}`.toLowerCase().includes(q.trim().toLowerCase()))
+    .slice(0, 8)
+  const abrir = (c: Canal) => {
+    fechar()
+    foi()
+    ir(enderecoDo(c))
+  }
+  return (
+    <Dialogo titulo="Ir para o canal" fechar={fechar}>
+      <form onSubmit={(e) => (e.preventDefault(), achados[0] && abrir(achados[0].c))}>
+        <label htmlFor="troca" className="so-leitor">Nome do canal</label>
+        <input id="troca" value={q} onChange={(e) => setQ(e.target.value)} autoFocus autoComplete="off" />
+      </form>
+      <ul className="lista-troca">
+        {achados.map(({ g, c }) => (
+          <li key={c.id}>
+            <button type="button" onClick={() => abrir(c)}># {c.nome} <span className="discreto">{g.nome}</span></button>
+          </li>
+        ))}
+      </ul>
+      {!achados.length && <p role="status">Nenhum canal com esse nome.</p>}
+    </Dialogo>
+  )
+}

@@ -266,7 +266,7 @@ impl Cliente {
 
     /// Cria um documento e devolve o id.
     async fn doc(&self, titulo: &str, conteudo: &str) -> i64 {
-        let corpo = json!({ "tipo": "doc", "titulo": titulo, "conteudo": conteudo });
+        let corpo = json!({ "tipo": "doc", "canal_id": 1, "titulo": titulo, "conteudo": conteudo });
         let (status, v, _) = self.pedir("POST", "/documentos", Some(corpo)).await;
         assert_eq!(status, 201, "{v}");
         v["id"].as_i64().unwrap()
@@ -411,7 +411,7 @@ async fn tentativas_demais_dao_429_ate_com_a_senha_certa() {
 async fn escrita_sem_csrf_e_recusada() {
     let a = ambiente().await;
     let ana = Cliente::ad(&a, "ana").await;
-    let doc = json!({ "tipo": "doc", "titulo": "t", "conteudo": "c" });
+    let doc = json!({ "tipo": "doc", "canal_id": 1, "titulo": "t", "conteudo": "c" });
     for csrf in [None, Some("errado".to_string())] {
         let sem = Cliente {
             csrf,
@@ -549,7 +549,11 @@ async fn documentos_editar_conflito_diff_restaurar_arquivar() {
         assert_eq!(ana.pedir("GET", rota, None).await.0, 404, "{rota}");
     }
 
-    let h = json!({ "tipo": "doc", "espaco": "hermes", "titulo": "h", "conteudo": "c" });
+    let local = Cliente::local(&a).await;
+    let canal =
+        json!({ "categoria_id": 1, "nome": "robo", "espaco": "hermes", "grupo_leitura": null });
+    let (_, c, _) = local.pedir("POST", "/canais", Some(canal)).await;
+    let h = json!({ "tipo": "doc", "canal_id": c["id"], "titulo": "h", "conteudo": "c" });
     let (_, v, _) = ana.pedir("POST", "/documentos", Some(h)).await;
     assert_eq!(
         ana.get(&format!("/documentos/{}", v["id"])).await["estado_revisao"],
@@ -559,7 +563,7 @@ async fn documentos_editar_conflito_diff_restaurar_arquivar() {
         ana.status(
             "POST",
             "/documentos",
-            json!({ "tipo": "outro", "titulo": "t", "conteudo": "c" })
+            json!({ "tipo": "outro", "canal_id": 1, "titulo": "t", "conteudo": "c" })
         )
         .await,
         422
@@ -568,7 +572,7 @@ async fn documentos_editar_conflito_diff_restaurar_arquivar() {
         ana.status(
             "POST",
             "/documentos",
-            json!({ "tipo": "doc", "titulo": "  ", "conteudo": "c" })
+            json!({ "tipo": "doc", "canal_id": 1, "titulo": "  ", "conteudo": "c" })
         )
         .await,
         422
@@ -604,7 +608,7 @@ async fn senha_cadastrada_e_barrada_em_texto_titulo_e_resumo() {
     ] {
         for campo in ["titulo", "conteudo", "resumo"] {
             a.estado.recusas.lock().unwrap().clear(); // o limite tem teste próprio
-            let mut novo = json!({ "tipo": "doc", "titulo": "t", "conteudo": "c", "resumo": "r" });
+            let mut novo = json!({ "tipo": "doc", "canal_id": 1, "titulo": "t", "conteudo": "c", "resumo": "r" });
             novo[campo] = texto.into();
             let (status, v, _) = ana.pedir("POST", "/documentos", Some(novo.clone())).await;
             assert_eq!(status, 422, "{campo}: {texto}");
@@ -660,13 +664,24 @@ async fn segredos_grupo_confirmacao_e_troca() {
 
     let lista = beto.get("/segredos").await;
     assert!(!lista.to_string().contains("Valor-Secreto"));
-    assert_eq!(lista["itens"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        lista["itens"].as_array().unwrap().len(),
+        0,
+        "rótulo só para o grupo"
+    );
+    assert_eq!(
+        ana.get("/segredos").await["itens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     // Fora do grupo, nem confirmando a senha; administrador também não.
     assert_eq!(beto.confirmar("senha-beto").await, 204);
-    assert_eq!(beto.revelar(&id).await.0, 403);
+    assert_eq!(beto.revelar(&id).await.0, 404);
     assert_eq!(chefe.confirmar("senha-chefe").await, 204);
-    assert_eq!(chefe.revelar(&id).await.0, 403);
+    assert_eq!(chefe.revelar(&id).await.0, 404);
     assert_eq!(
         beto.status(
             "PUT",
@@ -674,7 +689,7 @@ async fn segredos_grupo_confirmacao_e_troca() {
             json!({ "valor": "Outro-Valor-2" })
         )
         .await,
-        403
+        404
     );
     assert_eq!(beto.revelar("00000000").await.0, 404);
 
@@ -705,7 +720,7 @@ async fn segredos_grupo_confirmacao_e_troca() {
             ana.status(
                 "POST",
                 "/documentos",
-                json!({ "tipo": "doc", "titulo": "t", "conteudo": v })
+                json!({ "tipo": "doc", "canal_id": 1, "titulo": "t", "conteudo": v })
             )
             .await,
             422
@@ -818,7 +833,10 @@ async fn autor_desativado_pelo_ad() {
         .unwrap();
     assert_eq!(da_ana["autor"]["ativo"], false);
 
-    let usuarios = chefe.get("/usuarios").await;
+    // O administrador fora do grupo do segredo não vê o rótulo; a conta local vê.
+    let sem_grupo = chefe.get("/usuarios").await;
+    assert!(!sem_grupo.to_string().contains("switch"));
+    let usuarios = Cliente::local(&a).await.get("/usuarios").await;
     let u = usuarios["itens"]
         .as_array()
         .unwrap()
@@ -893,8 +911,11 @@ async fn filtro_nao_vira_oraculo() {
         201
     );
     ana.segredo("rede", "Ab:12=xy").await;
+    // Cadastrar o que já está escrito conta como palpite; aqui interessa o filtro.
+    a.estado.recusas.lock().unwrap().clear();
 
-    let criar = |texto: &str| json!({ "tipo": "doc", "titulo": "t", "conteudo": texto });
+    let criar =
+        |texto: &str| json!({ "tipo": "doc", "canal_id": 1, "titulo": "t", "conteudo": texto });
     let editar = |texto: &str| json!({ "base_numero": 2, "titulo": "t", "conteudo": texto });
     let restaurar = json!({ "numero": 1, "base_numero": 2 });
     let segredo = |rotulo: &str| json!({ "rotulo": rotulo, "tipo": "senha", "grupo_leitura": "rede", "valor": "outro-valor-longo" });
@@ -963,7 +984,7 @@ async fn palpites_simultaneos_nao_furam_o_limite() {
                 ana.status(
                     "POST",
                     "/documentos",
-                    json!({ "tipo": "doc", "titulo": "t", "conteudo": "Ab:12=xy" }),
+                    json!({ "tipo": "doc", "canal_id": 1, "titulo": "t", "conteudo": "Ab:12=xy" }),
                 )
                 .await
             })
@@ -1015,4 +1036,499 @@ async fn cadastrar_ou_trocar_senha_diz_onde_ela_ja_esta_escrita() {
         json!([{ "documento_id": segundo, "numeros": [1] }])
     );
     assert!(!v.to_string().to_lowercase().contains("nova-senha"));
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn config_e_publica_e_so_diz_o_que_esta_ligado() {
+    for (cofre_url, cofre) in [(None, true), (Some("http://127.0.0.1:1"), false)] {
+        let a = ambiente_com(cofre_url).await;
+        let ninguem = Cliente {
+            app: a.app.clone(),
+            cookie: None,
+            csrf: None,
+        };
+        let (status, v, _) = ninguem.pedir("GET", "/config", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(v, json!({ "ad": true, "cofre": cofre }));
+    }
+}
+
+/// Cria grupo ou canal pela API e devolve o id.
+async fn criar(quem: &Cliente, rota: &str, corpo: Value) -> i64 {
+    let (status, v, _) = quem.pedir("POST", rota, Some(corpo)).await;
+    assert_eq!(status, 201, "{rota}: {v}");
+    v["id"].as_i64().unwrap()
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
+    let a = ambiente().await;
+    let local = Cliente::local(&a).await;
+    let ana = Cliente::ad(&a, "ana").await; // grupos equipe e rede
+
+    let fechada = criar(
+        &local,
+        "/categorias",
+        json!({ "nome": "Isca grupo", "grupo_leitura": "rede" }),
+    )
+    .await;
+    let aberta = criar(
+        &local,
+        "/categorias",
+        json!({ "nome": "Aberta", "grupo_leitura": null }),
+    )
+    .await;
+    // Canal sem grupo próprio dentro de grupo restrito (herda), e canal restrito em grupo aberto.
+    let herda = criar(
+        &local,
+        "/canais",
+        json!({ "categoria_id": fechada, "nome": "isca-herda", "grupo_leitura": null }),
+    )
+    .await;
+    let proprio = criar(
+        &local,
+        "/canais",
+        json!({ "categoria_id": aberta, "nome": "isca-proprio", "grupo_leitura": "rede" }),
+    )
+    .await;
+
+    let mut docs = Vec::new();
+    for canal in [herda, proprio] {
+        let corpo = json!({ "tipo": "registro", "canal_id": canal, "titulo": format!("isca titulo {canal}"),
+            "conteudo": "isca no texto\nSenha: ||Valor-isca-9999||", "resumo": "isca motivo" });
+        let (status, v, _) = ana.pedir("POST", "/documentos", Some(corpo)).await;
+        assert_eq!(status, 201, "{v}");
+        let id = v["id"].as_i64().unwrap();
+        let segredo = v["segredos"][0]["id"].as_str().unwrap().to_string();
+        let edicao = json!({ "base_numero": 1, "titulo": format!("isca titulo {canal}"), "conteudo": "isca editado" });
+        assert_eq!(
+            ana.status("POST", &format!("/documentos/{id}/revisoes"), edicao)
+                .await,
+            201
+        );
+        docs.push((canal, id, segredo));
+    }
+    // Segredo avulso com rótulo marcado, revelado e de autor depois desativado.
+    assert_eq!(ana.confirmar("senha-ana").await, 204);
+    assert_eq!(ana.revelar(&docs[0].2).await.0, 200);
+
+    // Controle: quem pode ver, vê a isca.
+    for rota in ["/canais", "/documentos", "/feed", "/segredos", "/auditoria"] {
+        assert!(
+            local
+                .get(rota)
+                .await
+                .to_string()
+                .to_lowercase()
+                .contains("isca"),
+            "{rota}"
+        );
+    }
+
+    let beto = Cliente::ad(&a, "beto").await;
+    let chefe = Cliente::ad(&a, "chefe").await; // administrador fora do grupo
+    sqlx::query(
+        "SELECT definir_usuario_ativo(id, false, 'teste') FROM usuarios WHERE login = 'ana'",
+    )
+    .execute(&a.raiz)
+    .await
+    .unwrap();
+
+    // Link para documento invisível fica sem destino, mesmo com o título certo.
+    let ligacao = json!({ "tipo": "doc", "canal_id": 1, "titulo": "aberto", "conteudo": format!("[[isca titulo {herda}]]") });
+    let (_, v, _) = beto.pedir("POST", "/documentos", Some(ligacao)).await;
+    let aberto = v["id"].as_i64().unwrap();
+    assert_eq!(
+        beto.get(&format!("/documentos/{aberto}")).await["links"][0]["destino_id"],
+        Value::Null
+    );
+
+    // (método, rota declarada, caminho pedido, corpo, se mira algo restrito)
+    let mut casos: Vec<(&str, &str, String, Option<Value>, bool)> = Vec::new();
+    let mut caso = |m, r, c: String, corpo, alvo| casos.push((m, r, c, corpo, alvo));
+    for (metodo, rota) in [
+        ("get", "/config"),
+        ("get", "/sessao"),
+        ("get", "/feed"),
+        ("get", "/auditoria"),
+        ("get", "/usuarios"),
+        ("get", "/canais"),
+        ("get", "/documentos"),
+        ("get", "/segredos"),
+    ] {
+        caso(metodo, rota, rota.to_string(), None, false);
+    }
+    caso(
+        "get",
+        "/documentos",
+        "/documentos?q=isca".into(),
+        None,
+        false,
+    );
+    caso(
+        "get",
+        "/auditoria",
+        "/auditoria?limite=200".into(),
+        None,
+        false,
+    );
+    for (metodo, rota) in [("post", "/sessao"), ("post", "/sessao/local")] {
+        caso(
+            metodo,
+            rota,
+            rota.to_string(),
+            Some(json!({ "login": "beto", "senha": "errada" })),
+            false,
+        );
+    }
+    caso(
+        "post",
+        "/sessao/confirmar",
+        "/sessao/confirmar".into(),
+        Some(json!({ "senha": "errada" })),
+        false,
+    );
+    caso(
+        "post",
+        "/categorias",
+        "/categorias".into(),
+        Some(json!({ "nome": "Aberta", "grupo_leitura": null })),
+        false,
+    );
+    caso(
+        "put",
+        "/categorias/{id}",
+        format!("/categorias/{fechada}"),
+        Some(json!({ "nome": "x", "grupo_leitura": null })),
+        true,
+    );
+    caso(
+        "post",
+        "/canais",
+        "/canais".into(),
+        Some(json!({ "categoria_id": fechada, "nome": "x", "grupo_leitura": null })),
+        true,
+    );
+    caso(
+        "put",
+        "/canais/{id}",
+        format!("/canais/{proprio}"),
+        Some(json!({ "categoria_id": aberta, "nome": "x", "grupo_leitura": null })),
+        true,
+    );
+    for (canal, id, segredo) in &docs {
+        caso(
+            "get",
+            "/canais/{id}/informacoes",
+            format!("/canais/{canal}/informacoes"),
+            None,
+            true,
+        );
+        caso(
+            "get",
+            "/documentos",
+            format!("/documentos?canal={canal}"),
+            None,
+            false,
+        );
+        caso(
+            "post",
+            "/documentos",
+            "/documentos".into(),
+            Some(json!({ "tipo": "doc", "canal_id": canal, "titulo": "t", "conteudo": "c" })),
+            true,
+        );
+        for sufixo in ["", "/revisoes", "/revisoes/1", "/diff?de=1&ate=2"] {
+            let declarada = match sufixo {
+                "" => "/documentos/{id}",
+                "/revisoes" => "/documentos/{id}/revisoes",
+                "/revisoes/1" => "/documentos/{id}/revisoes/{numero}",
+                _ => "/documentos/{id}/diff",
+            };
+            caso(
+                "get",
+                declarada,
+                format!("/documentos/{id}{sufixo}"),
+                None,
+                true,
+            );
+        }
+        caso(
+            "post",
+            "/documentos/{id}/revisoes",
+            format!("/documentos/{id}/revisoes"),
+            Some(json!({ "base_numero": 2, "titulo": "t", "conteudo": "c" })),
+            true,
+        );
+        caso(
+            "post",
+            "/documentos/{id}/restaurar",
+            format!("/documentos/{id}/restaurar"),
+            Some(json!({ "numero": 1, "base_numero": 2 })),
+            true,
+        );
+        caso(
+            "put",
+            "/documentos/{id}/arquivado",
+            format!("/documentos/{id}/arquivado"),
+            Some(json!({ "arquivado": true })),
+            true,
+        );
+        caso(
+            "put",
+            "/documentos/{id}/canal",
+            format!("/documentos/{id}/canal"),
+            Some(json!({ "canal_id": 1 })),
+            true,
+        );
+        caso(
+            "put",
+            "/documentos/{id}/canal",
+            format!("/documentos/{aberto}/canal"),
+            Some(json!({ "canal_id": canal })),
+            true,
+        );
+        caso(
+            "put",
+            "/segredos/{id}/valor",
+            format!("/segredos/{segredo}/valor"),
+            Some(json!({ "valor": "Qualquer-Coisa-1" })),
+            true,
+        );
+        caso(
+            "post",
+            "/segredos/{id}/revelar",
+            format!("/segredos/{segredo}/revelar"),
+            None,
+            true,
+        );
+    }
+    // Cadastrar um valor que só existe no canal restrito conta que existe, sem dizer onde.
+    caso(
+        "post",
+        "/segredos",
+        "/segredos".into(),
+        Some(
+            json!({ "rotulo": "r", "tipo": "senha", "grupo_leitura": "equipe", "valor": "isca no texto" }),
+        ),
+        false,
+    );
+    caso("delete", "/sessao", "/sessao".into(), None, false);
+
+    for (metodo, rota) in crate::ROTAS {
+        assert!(
+            casos.iter().any(|c| c.0 == *metodo && c.1 == *rota),
+            "rota sem linha na matriz: {metodo} {rota}"
+        );
+    }
+
+    for quem in [&beto, &chefe] {
+        for (metodo, _, caminho, corpo, alvo) in &casos {
+            let (status, v, _) = quem
+                .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
+                .await;
+            let resposta = v.to_string().to_lowercase();
+            assert!(!resposta.contains("isca"), "{metodo} {caminho}: {resposta}");
+            if *alvo {
+                assert!(
+                    matches!(status.as_u16(), 403 | 404),
+                    "{metodo} {caminho}: {status}"
+                );
+            }
+        }
+    }
+    let ligados = local.get(&format!("/documentos/{aberto}")).await;
+    assert_eq!(ligados["links"][0]["destino_id"], json!(docs[0].1));
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn senha_entre_barras_vai_para_o_cofre_antes_do_texto() {
+    let a = ambiente().await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let beto = Cliente::ad(&a, "beto").await;
+    let novo = |conteudo: &str| json!({ "tipo": "registro", "canal_id": 1, "titulo": "Switch B", "conteudo": conteudo });
+
+    // Canal aberto exige dizer quem vê.
+    let (status, v, _) = ana
+        .pedir("POST", "/documentos", Some(novo("PIN: ||4321||")))
+        .await;
+    assert_eq!(
+        (status.as_u16(), v["campo"].as_str()),
+        (422, Some("grupo_segredo"))
+    );
+    let mut corpo = novo("Login: ana\nSenha: ||Ab:12=xy||\nPIN: ||4321||");
+    corpo["grupo_segredo"] = "rede".into();
+    assert_eq!(beto.status("POST", "/documentos", corpo.clone()).await, 403);
+    let (status, v, _) = ana.pedir("POST", "/documentos", Some(corpo)).await;
+    assert_eq!(status, 201, "{v}");
+    let id = v["id"].as_i64().unwrap();
+    let senha = v["segredos"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["segredos"][0]["protegida"], true);
+    assert_eq!(v["segredos"][1]["protegida"], false, "PIN curto");
+
+    let doc = ana.get(&format!("/documentos/{id}")).await;
+    let pin = v["segredos"][1]["id"].as_str().unwrap();
+    assert_eq!(
+        doc["conteudo"],
+        format!("Login: ana\nSenha: {{{{secret:{senha}}}}}\nPIN: {{{{secret:{pin}}}}}")
+    );
+    let lista = ana.get("/segredos").await;
+    assert!(
+        lista.to_string().contains("Senha · Switch B")
+            && lista.to_string().contains("PIN · Switch B")
+    );
+    assert_eq!(ana.confirmar("senha-ana").await, 204);
+    assert_eq!(ana.revelar(&senha).await.1["valor"], "Ab:12=xy");
+
+    // O valor não está em lugar nenhum do banco.
+    let vazou: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM revisoes r WHERE r::text LIKE '%Ab:12%' OR r::text LIKE '%4321%')
+              + (SELECT count(*) FROM auditoria x WHERE x.detalhes::text LIKE '%Ab:12%' OR x.detalhes::text LIKE '%4321%')
+              + (SELECT count(*) FROM segredos s WHERE s.rotulo LIKE '%Ab:12%')",
+    )
+    .fetch_one(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(vazou, 0);
+
+    // Edição também; o mesmo valor fora das barras, barra sem par e título são recusados.
+    let rota = format!("/documentos/{id}/revisoes");
+    let editar = |titulo: &str, conteudo: &str| json!({ "base_numero": 1, "titulo": titulo, "conteudo": conteudo, "grupo_segredo": "rede" });
+    for (titulo, conteudo) in [
+        ("t", "Nova: ||Qwerty-77|| repetida Qwerty-77"),
+        ("t", "Nova: ||Qwerty-77"),
+        ("senha ||x||", "c"),
+    ] {
+        let (status, v, _) = ana
+            .pedir("POST", &rota, Some(editar(titulo, conteudo)))
+            .await;
+        assert_eq!(status, 422, "{conteudo}");
+        assert!(!v.to_string().contains("Qwerty"));
+    }
+    assert_eq!(
+        ana.status("POST", &rota, editar("t", "Nova: ||Qwerty-77||"))
+            .await,
+        201
+    );
+    // Conflito não deixa segredo órfão no banco.
+    assert_eq!(
+        ana.status("POST", &rota, editar("t", "Outra: ||Zxcvb-88||"))
+            .await,
+        409
+    );
+    assert_eq!(
+        ana.get("/segredos").await["itens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn sem_cofre_o_salvamento_com_senha_e_recusado() {
+    let a = ambiente_com(Some("http://127.0.0.1:1")).await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let corpo = json!({ "tipo": "registro", "canal_id": 1, "titulo": "t", "conteudo": "Senha: ||Ab:12=xy||", "grupo_segredo": "rede" });
+    let (status, v, _) = ana.pedir("POST", "/documentos", Some(corpo)).await;
+    assert_eq!(status, 503);
+    assert!(
+        v["erro"].as_str().unwrap().contains("nada foi salvo"),
+        "{v}"
+    );
+    assert!(
+        ana.get("/documentos").await["itens"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn informacoes_do_canal_em_ordem_de_criacao_e_mover() {
+    let a = ambiente().await;
+    let local = Cliente::local(&a).await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let primeiro = ana.doc("z primeiro", "um").await;
+    let segundo = ana.doc("a segundo", "dois\ncom quebra").await;
+    let edicao = json!({ "base_numero": 1, "titulo": "z primeiro", "conteudo": "um editado" });
+    assert_eq!(
+        local
+            .status("POST", &format!("/documentos/{primeiro}/revisoes"), edicao)
+            .await,
+        201
+    );
+
+    let v = ana.get("/canais/1/informacoes").await;
+    let itens = v["itens"].as_array().unwrap();
+    assert_eq!(
+        (itens[0]["id"].as_i64(), itens[1]["id"].as_i64()),
+        (Some(primeiro), Some(segundo))
+    );
+    assert_eq!(itens[0]["autor"]["login"], "ana");
+    assert_eq!(itens[0]["editor"]["login"], "local");
+    assert_eq!(v["mais"], false);
+    let v = ana
+        .get(&format!("/canais/1/informacoes?antes={segundo}&limite=1"))
+        .await;
+    assert_eq!(v["itens"][0]["id"], primeiro);
+
+    let canais = ana.get("/canais").await;
+    assert_eq!(canais["categorias"][0]["canais"][0]["informacoes"], 2);
+
+    // Só administrador mexe em grupo e canal; esquecer quem vê não abre nada.
+    let novo = json!({ "categoria_id": 1, "nome": "x", "grupo_leitura": null });
+    assert_eq!(ana.status("POST", "/canais", novo).await, 403);
+    assert_eq!(
+        local
+            .status("POST", "/canais", json!({ "categoria_id": 1, "nome": "x" }))
+            .await,
+        400
+    );
+    let destino = criar(
+        &local,
+        "/canais",
+        json!({ "categoria_id": 1, "nome": "destino", "grupo_leitura": null }),
+    )
+    .await;
+    let repetido = json!({ "categoria_id": 1, "nome": "DESTINO", "grupo_leitura": null });
+    assert_eq!(local.status("POST", "/canais", repetido).await, 422);
+    assert_eq!(
+        ana.status(
+            "PUT",
+            &format!("/documentos/{segundo}/canal"),
+            json!({ "canal_id": destino })
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        ana.get(&format!("/canais/{destino}/informacoes")).await["itens"][0]["id"],
+        segundo
+    );
+    let arquivar =
+        json!({ "categoria_id": 1, "nome": "destino", "grupo_leitura": null, "arquivado": true });
+    assert_eq!(
+        local
+            .status("PUT", &format!("/canais/{destino}"), arquivar)
+            .await,
+        204
+    );
+    let corpo = json!({ "tipo": "doc", "canal_id": destino, "titulo": "t", "conteudo": "c" });
+    assert_eq!(ana.status("POST", "/documentos", corpo).await, 422);
+    let auditadas: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT acao FROM auditoria WHERE acao LIKE 'canal.%' OR acao = 'documento.movido' ORDER BY 1",
+    )
+    .fetch_all(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(
+        auditadas,
+        ["canal.alterado", "canal.criado", "documento.movido"]
+    );
 }
