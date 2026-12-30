@@ -61,6 +61,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 | --- | --- | --- |
 | Interface de documentação no lugar do jeito de chat | [docs/leitura.md](docs/leitura.md) | especificado |
 | Uso pessoal sem AD nem certificado, tokens, exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado |
+| Imagens nas páginas | [docs/anexos.md](docs/anexos.md) | especificado |
 | Terminal com agentes de IA, local ou por SSH | [docs/terminal.md](docs/terminal.md) | especificado |
 | Identidade própria para cada IA | [docs/espacos.md](docs/espacos.md) | especificado |
 | Memória para IAs | [docs/memoria.md](docs/memoria.md) | especificado; em medição num protótipo fora deste repositório |

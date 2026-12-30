@@ -35,7 +35,7 @@ O **+**, à esquerda da caixa de escrever, abre o editor em blocos. Enviar cria 
 - Dentro dos blocos, `Enter` no fim de um bloco cria outro e `Ctrl+Enter` envia; `/` num bloco vazio escolhe o tipo; dá para mover e remover blocos por botão e por teclado. Remover tem desfazer.
 - Colar várias linhas `Campo: valor` cria um bloco de Campos. Se um nome parecer de senha (`senha`, `pin`, `password`, `chave`), a linha vira bloco de Senha, visível para a pessoa conferir antes de salvar.
 - Quem prefere pode alternar para o texto em Markdown.
-- Arquivo e imagem ficam para outra entrega. O seletor de blocos não mostra o que não existe.
+- Imagem: [anexos](anexos.md). Outros arquivos ficam para outra entrega. O seletor de blocos não mostra o que não existe.
 
 ## Senha
 O bloco Senha e o atalho `||valor||`, conhecido de chats e aceito em Texto e Campos, seguem o mesmo caminho:
