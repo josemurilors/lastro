@@ -768,16 +768,8 @@ pub(crate) async fn importar(
     }
     for (e, d, hash) in &atualizadas {
         anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
-        documentos::gravar(
-            &mut m.tx,
-            d.id,
-            d.numero,
-            autor,
-            &texto(e),
-            &d.conteudo,
-            None,
-        )
-        .await?;
+        let linhas = documentos::contagem(&d.conteudo, &e.texto).await?;
+        documentos::gravar(&mut m.tx, d.id, d.numero, autor, &texto(e), linhas, None).await?;
         guardar_origem(
             &mut m.tx,
             &manifesto.nome,

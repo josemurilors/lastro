@@ -1,5 +1,7 @@
 //! Diff em dois níveis: blocos de linhas e, dentro do bloco alterado, palavras.
 
+use std::time::{Duration, Instant};
+
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 
@@ -32,16 +34,24 @@ pub struct Diff {
 
 /// Compara dois textos. Juntar os trechos sem os `Inserido` devolve `antes`; sem os `Removido`, `depois`.
 pub fn comparar(antes: &str, depois: &str) -> Diff {
+    comparar_ate(antes, depois, Instant::now() + Duration::from_millis(250))
+}
+
+fn comparar_ate(antes: &str, depois: &str, prazo: Instant) -> Diff {
     let mut d = Diff {
         blocos: Vec::new(),
         linhas_mais: 0,
         linhas_menos: 0,
     };
     let (mut igual, mut velho, mut novo) = (String::new(), String::new(), String::new());
-    for c in TextDiff::from_lines(antes, depois).iter_all_changes() {
+    for c in TextDiff::configure()
+        .deadline(prazo)
+        .diff_lines(antes, depois)
+        .iter_all_changes()
+    {
         match c.tag() {
             ChangeTag::Equal => {
-                fechar_mudanca(&mut d, &mut velho, &mut novo);
+                fechar_mudanca(&mut d, &mut velho, &mut novo, prazo);
                 igual.push_str(c.value());
             }
             ChangeTag::Delete => {
@@ -57,7 +67,7 @@ pub fn comparar(antes: &str, depois: &str) -> Diff {
         }
     }
     fechar_igual(&mut d, &mut igual);
-    fechar_mudanca(&mut d, &mut velho, &mut novo);
+    fechar_mudanca(&mut d, &mut velho, &mut novo, prazo);
     d
 }
 
@@ -74,12 +84,16 @@ fn fechar_igual(d: &mut Diff, texto: &mut String) {
     }
 }
 
-fn fechar_mudanca(d: &mut Diff, velho: &mut String, novo: &mut String) {
+fn fechar_mudanca(d: &mut Diff, velho: &mut String, novo: &mut String, prazo: Instant) {
     if velho.is_empty() && novo.is_empty() {
         return;
     }
     let mut trechos: Vec<Trecho> = Vec::new();
-    for c in TextDiff::from_words(velho.as_str(), novo.as_str()).iter_all_changes() {
+    for c in TextDiff::configure()
+        .deadline(prazo)
+        .diff_words(velho.as_str(), novo.as_str())
+        .iter_all_changes()
+    {
         let op = match c.tag() {
             ChangeTag::Equal => Op::Igual,
             ChangeTag::Delete => Op::Removido,
@@ -129,6 +143,19 @@ mod testes {
             .map(|t| (t.op, t.texto.as_str()))
             .collect();
         assert_eq!(palavras, [(Op::Removido, "80"), (Op::Inserido, "443")]);
+    }
+
+    #[test]
+    fn prazo_esgotado_preserva_os_dois_textos() {
+        let antes = "a\nlinha comum\nb\n";
+        let depois = "x\nlinha comum\ny\n";
+        let expirado = Instant::now() - Duration::from_secs(1);
+        let diff = comparar_ate(antes, depois, expirado);
+        assert_eq!(lado(&diff, Op::Inserido), antes);
+        assert_eq!(lado(&diff, Op::Removido), depois);
+        assert_eq!((diff.linhas_mais, diff.linhas_menos), (3, 3));
+        let palavras = comparar_ate("a comum b", "x comum y", expirado);
+        assert!(palavras.blocos[0].trechos.iter().all(|t| t.op != Op::Igual));
     }
 
     proptest! {

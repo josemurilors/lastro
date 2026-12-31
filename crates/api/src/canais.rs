@@ -17,7 +17,7 @@ use crate::{
     erro::{Consulta, Corpo, Erro, codigo},
     estado::Estado,
     fila::{Mudanca, auditar},
-    permissoes::{Alvo, Exigencia, concluir, conferir, definir_leitores, fotografar},
+    permissoes::{Alvo, Exigencia, concluir, conferir, definir_leitores, fotografar, listas_ia},
     sessao::Autenticado,
 };
 
@@ -319,6 +319,7 @@ pub async fn criar_categoria(
         conferir(&estado, &mut m, antes, &contexto, exigencia).await?;
     }
     m.conferir_travas().await?;
+    crate::tokens::registrar_escrita(&mut m.tx, &eu.sessao, &format!("categoria:{id}")).await?;
     m.tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
@@ -360,7 +361,10 @@ pub async fn alterar_categoria(
     let alvo = Alvo::Grupo(id);
     let muda = espaco == "humano" && difere(&mut m, alvo, c.grupo_leitura.as_deref()).await?;
     let antes = match muda {
-        true => Some(fotografar(&mut m.tx).await?),
+        true => {
+            m.listas_ia = listas_ia(&mut m.tx).await?;
+            Some(fotografar(&mut m.tx).await?)
+        }
         false => None,
     };
     let muda_arquivo: bool =
@@ -408,7 +412,10 @@ pub async fn alterar_categoria(
             )
             .await?;
         }
-        None => m.fechar("categoria.alterada", objeto, detalhes).await?,
+        None => {
+            crate::tokens::registrar_escrita(&mut m.tx, &eu.sessao, &objeto).await?;
+            m.fechar("categoria.alterada", objeto, detalhes).await?;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -473,6 +480,7 @@ pub async fn criar_canal(
         conferir(&estado, &mut m, antes, &contexto, exigencia).await?;
     }
     m.conferir_travas().await?;
+    crate::tokens::registrar_escrita(&mut m.tx, &eu.sessao, &format!("canal:{id}")).await?;
     m.tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
@@ -507,7 +515,10 @@ pub async fn alterar_canal(
     let troca_lista =
         espaco == "humano" && difere(&mut m, alvo, c.grupo_leitura.as_deref()).await?;
     let antes = match troca_lista || de != c.categoria_id {
-        true => Some(fotografar(&mut m.tx).await?),
+        true => {
+            m.listas_ia = listas_ia(&mut m.tx).await?;
+            Some(fotografar(&mut m.tx).await?)
+        }
         false => None,
     };
     let muda_arquivo: bool =
@@ -545,7 +556,10 @@ pub async fn alterar_canal(
             let visto = c.previa.as_deref();
             concluir(&estado, m, antes, visto, "canal.alterado", objeto, detalhes).await?;
         }
-        None => m.fechar("canal.alterado", objeto, detalhes).await?,
+        None => {
+            crate::tokens::registrar_escrita(&mut m.tx, &eu.sessao, &objeto).await?;
+            m.fechar("canal.alterado", objeto, detalhes).await?;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -568,26 +582,42 @@ pub async fn informacoes(
         return Err(Erro::NaoEncontrado);
     }
     let limite = p.limite.unwrap_or(50).clamp(1, 100);
-    let itens: Value = sqlx::query_scalar(
-        "SELECT coalesce(jsonb_agg(item ORDER BY id), '[]') FROM (
-           SELECT d.id, jsonb_build_object(
-             'id', d.id, 'tipo', d.tipo, 'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo,
-             'criado_em', d.criado_em, 'atualizado_em', r.criada_em,
-             'autor', jsonb_build_object('nome', c.nome, 'login', c.login, 'ativo', c.ativo, 'ia', c.ia),
-             'editor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia)) AS item
-           FROM documentos d
+    let (itens, mais): (Value, bool) = sqlx::query_as(
+        "WITH recentes AS MATERIALIZED (
+           SELECT id FROM documentos
+           WHERE canal_id = $1 AND arquivado_em IS NULL AND ($2::bigint IS NULL OR id < $2)
+           ORDER BY id DESC LIMIT ($3 + 1)
+         ), candidatos AS MATERIALIZED (
+           SELECT d.id, row_number() OVER (ORDER BY d.id DESC) AS posicao,
+             sum(512 + 6::bigint * (octet_length(r.titulo) + octet_length(r.conteudo)
+               + octet_length(c.nome) + octet_length(c.login)
+               + octet_length(u.nome) + octet_length(u.login)))
+               OVER (ORDER BY d.id DESC) AS bytes
+           FROM recentes p JOIN documentos d ON d.id = p.id
            JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
            JOIN usuarios u ON u.id = r.autor_id
            JOIN usuarios c ON c.id = d.criado_por
-           WHERE d.canal_id = $1 AND d.arquivado_em IS NULL AND ($2::bigint IS NULL OR d.id < $2)
-           ORDER BY d.id DESC
-           LIMIT $3) t",
+         ), pagina AS MATERIALIZED (
+           SELECT id FROM candidatos WHERE posicao <= $3 AND (posicao = 1 OR bytes <= $4)
+         )
+         SELECT coalesce(jsonb_agg(jsonb_build_object(
+             'id', d.id, 'tipo', d.tipo, 'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo,
+             'criado_em', d.criado_em, 'atualizado_em', r.criada_em,
+             'autor', jsonb_build_object('nome', c.nome, 'login', c.login, 'ativo', c.ativo, 'ia', c.ia),
+             'editor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia)
+           ) ORDER BY d.id), '[]'), count(*) < (SELECT count(*) FROM candidatos)
+         FROM pagina p
+         JOIN documentos d ON d.id = p.id
+         JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
+         JOIN usuarios u ON u.id = r.autor_id
+         JOIN usuarios c ON c.id = d.criado_por",
     )
     .bind(id)
     .bind(p.antes)
     .bind(limite)
+    // Seis bytes por byte de texto cobrem os escapes do JSON.
+    .bind(3 * 1024 * 1024_i64)
     .fetch_one(&estado.cfg.pool)
     .await?;
-    let mais = itens.as_array().is_some_and(|l| l.len() as i64 == limite);
     Ok(Json(json!({ "itens": itens, "mais": mais })))
 }

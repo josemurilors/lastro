@@ -143,6 +143,7 @@ async fn token_nunca_pode_mais_que_o_escopo_e_o_dono() {
     com_senha["grupo_segredo"] = "rede".into();
     assert_eq!(escreve.status("POST", "/documentos", com_senha).await, 422);
     for (metodo, rota) in [
+        ("GET", "/config"),
         ("GET", "/usuarios"),
         ("GET", "/auditoria"),
         ("GET", "/segredos"),
@@ -165,12 +166,13 @@ async fn token_nunca_pode_mais_que_o_escopo_e_o_dono() {
         );
     }
     let usos: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM auditoria WHERE acao = 'token.escrita' AND detalhes ->> 'token' = 'script'",
+        "SELECT count(*) FROM auditoria WHERE acao = 'token.escrita' AND detalhes ->> 'token_id' = $1",
     )
+    .bind(id.to_string())
     .fetch_one(&a.raiz)
     .await
     .unwrap();
-    assert!(usos >= 2);
+    assert_eq!(usos, 1);
     let vazou: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM auditoria WHERE detalhes::text LIKE '%lastro\\_%')",
     )
@@ -250,18 +252,6 @@ async fn ia_so_le_os_humanos_com_a_chave_e_nunca_escreve_neles() {
                 "/documentos" if *metodo == "get" => "/documentos?q=isca".into(),
                 _ => rota,
             };
-            // Rotas sem sessão não olham o token.
-            if [
-                "/config",
-                "/primeiro-acesso",
-                "/sessao/aberta",
-                "/sessao/local",
-            ]
-            .contains(&rota.as_str())
-                || (rota == "/sessao" && *metodo == "post")
-            {
-                continue;
-            }
             let corpo = json!({ "tipo": "doc", "canal_id": 1, "titulo": "t", "conteudo": "c",
                 "base_numero": 1, "numero": 1, "arquivado": true, "nome": "x", "categoria_id": 1,
                 "grupo_leitura": null });
@@ -666,4 +656,318 @@ async fn token_de_ia_so_sai_para_quem_ve_o_que_ela_le() {
     for corpo in [nova, trocar] {
         assert_eq!(ana.status("POST", "/tokens", corpo).await, 201);
     }
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn token_reconfere_apos_a_fila_e_revogacao_fica() {
+    let a = ambiente().await;
+    let admin = confirmado(&a).await;
+    let (id, t) = token(&a, &admin, programa(&["humanos:escrever"])).await;
+    let sessao = crate::identidade::ApiTokenProvider
+        .autenticar(&a.estado, &t.token, "POST", "/documentos")
+        .await
+        .unwrap();
+    let mut revogacao = a.raiz.begin().await.unwrap();
+    crate::fila::exclusiva(&mut revogacao).await.unwrap();
+    let estado = a.estado.clone();
+    let gravacao = tokio::spawn(async move {
+        let mut tx = estado.cfg.pool.begin().await.unwrap();
+        crate::fila::entre_mudancas(&mut tx).await.unwrap();
+        crate::acesso::Visao::ler(&mut tx, &sessao).await
+    });
+    sqlx::query("UPDATE tokens SET revogado_em = now() WHERE id = $1")
+        .bind(id)
+        .execute(&mut *revogacao)
+        .await
+        .unwrap();
+    revogacao.commit().await.unwrap();
+    assert!(matches!(
+        gravacao.await.unwrap(),
+        Err(crate::Erro::NaoAutenticado)
+    ));
+    assert!(
+        sqlx::query("UPDATE tokens SET revogado_em = NULL WHERE id = $1")
+            .bind(id)
+            .execute(&a.estado.cfg.pool)
+            .await
+            .is_err()
+    );
+
+    let eventos: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT acao, ator_id IS NOT NULL, NOT (detalhes ?| ARRAY['token', 'hash'])
+         FROM auditoria WHERE objeto = 'token:' || $1 ORDER BY seq",
+    )
+    .bind(id.to_string())
+    .fetch_all(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(
+        eventos,
+        [
+            ("token.criado".into(), true, true),
+            ("token.revogado".into(), false, true),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn arquivo_de_emergencia_revoga_so_depois_da_primeira_subida() {
+    let a = ambiente().await;
+    let admin = confirmado(&a).await;
+    let (_, t) = token(&a, &admin, programa(&["humanos:ler"])).await;
+    let conta = a.estado.cfg.local.as_ref().unwrap();
+    for _ in 0..2 {
+        crate::sessao::conferir_arquivo_local(&a.estado.cfg.pool, conta)
+            .await
+            .unwrap();
+        assert_eq!(t.status("GET", "/documentos", Value::Null).await, 200);
+    }
+    let nova = ContaLocal {
+        login: conta.login.clone(),
+        hash: crate::sessao::hash_senha("outra-senha-de-emergencia").unwrap(),
+    };
+    crate::sessao::conferir_arquivo_local(&a.estado.cfg.pool, &nova)
+        .await
+        .unwrap();
+    assert_eq!(t.status("GET", "/documentos", Value::Null).await, 401);
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn senha_cadastrada_depois_some_do_texto_antigo() {
+    let a = ambiente().await;
+    let admin = confirmado(&a).await;
+    let senha = "Senha cadastrada depois 804!";
+    let doc = admin.doc("Texto antigo", senha).await;
+    sqlx::query(
+        "INSERT INTO segredos (rotulo, tipo, caminho_cofre, grupo_leitura, criado_por,
+             alterado_por, responsavel_id, impressoes)
+         SELECT 'r', 'senha', 'teste-antigo', 'rede', id, id, id, $1 FROM usuarios WHERE emergencia",
+    )
+    .bind(vec![lastro_core::sanitizador::impressao(&a.estado.cfg.chave_hmac, senha).unwrap()])
+    .execute(&a.raiz).await.unwrap();
+    let (_, ia) = token(&a, &admin, json!({ "nome": "leitora", "quem": "ia" })).await;
+    assert_eq!(chaves(&admin, true, true, &[]).await, 204);
+    for rota in [format!("/documentos/{doc}"), "/canais/1/informacoes".into()] {
+        let (status, resp) = ia.pedir("GET", &rota, Value::Null).await;
+        assert_eq!(status, 200);
+        assert!(resp.to_string().contains("…"), "{resp}");
+        assert!(!resp.to_string().contains(senha));
+    }
+    let rota = format!("/documentos/{doc}");
+    let ler = || ia.status("GET", &rota, Value::Null);
+    let (a, b, c, d, e, f) = tokio::join!(ler(), ler(), ler(), ler(), ler(), ler());
+    assert_eq!([a, b, c, d, e, f], [200; 6]);
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn informacoes_pagina_por_bytes_sem_pular_documento() {
+    let a = ambiente().await;
+    let admin = confirmado(&a).await;
+    let texto = char::from(92).to_string().repeat(490_000);
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        ids.push(admin.doc(&format!("Grande {i}"), &texto).await);
+    }
+    let mut antes = i64::MAX;
+    for (posicao, id) in ids.into_iter().rev().enumerate() {
+        let resp = admin
+            .get(&format!("/canais/1/informacoes?antes={antes}"))
+            .await;
+        assert_eq!(resp["mais"], posicao < 2);
+        let itens = resp["itens"].as_array().unwrap();
+        assert_eq!(itens.len(), 1);
+        assert_eq!(itens[0]["id"], id);
+        antes = id;
+    }
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn restricao_direta_ou_herdada_retira_a_liberacao_na_confirmacao() {
+    let a = ambiente().await;
+    let admin = confirmado(&a).await;
+    let grupo = criar(
+        &admin,
+        "/categorias",
+        json!({ "nome": "Equipe A", "grupo_leitura": null }),
+    )
+    .await;
+    let canal = criar(
+        &admin,
+        "/canais",
+        json!({ "nome": "Projeto", "categoria_id": grupo, "grupo_leitura": null }),
+    )
+    .await;
+    token(&a, &admin, json!({ "nome": "leitora", "quem": "ia" })).await;
+    let proibida = sqlx::query(
+        "INSERT INTO acessos (canal_id, usuario_id, nivel) SELECT $1, id, 1 FROM usuarios WHERE ia",
+    )
+    .bind(canal)
+    .execute(&a.estado.cfg.pool)
+    .await
+    .unwrap_err();
+    assert_eq!(crate::erro::codigo(&proibida).as_deref(), Some("23514"));
+    let equipe: i64 = sqlx::query_scalar("SELECT id FROM equipes WHERE nome = 'rede'")
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap();
+    let marcado = || {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM ia_canais WHERE canal_id = $1)")
+            .bind(canal)
+            .fetch_one(&a.raiz)
+    };
+    for (rota, mut corpo, reabrir) in [
+        (
+            format!("/canais/{canal}"),
+            json!({ "nome": "Projeto", "categoria_id": grupo, "grupo_leitura": "rede" }),
+            json!({ "nome": "Projeto", "categoria_id": grupo, "grupo_leitura": null }),
+        ),
+        (
+            format!("/canais/{canal}/acessos"),
+            json!({ "itens": [{ "equipe": equipe, "nivel": 1 }] }),
+            json!({ "propria": false, "itens": [] }),
+        ),
+        (
+            format!("/categorias/{grupo}"),
+            json!({ "nome": "Equipe A", "grupo_leitura": "rede" }),
+            json!({ "nome": "Equipe A", "grupo_leitura": null }),
+        ),
+    ] {
+        assert_eq!(chaves(&admin, true, true, &[canal]).await, 204);
+        let (status, previa, _) = admin.pedir("PUT", &rota, Some(corpo.clone())).await;
+        assert_eq!(status, 409, "{previa}");
+        assert_eq!(previa["previa"]["ia_retirados"], 1);
+        assert!(marcado().await.unwrap());
+        corpo["previa"] = previa["previa"]["previa"].clone();
+        assert_eq!(admin.status("PUT", &rota, corpo).await, 204);
+        assert!(!marcado().await.unwrap());
+
+        let mut reabrir = reabrir;
+        let (status, previa, _) = admin.pedir("PUT", &rota, Some(reabrir.clone())).await;
+        assert_eq!(status, 409, "{previa}");
+        reabrir["previa"] = previa["previa"]["previa"].clone();
+        assert_eq!(admin.status("PUT", &rota, reabrir).await, 204);
+        assert!(!marcado().await.unwrap());
+    }
+    let eventos: Vec<(bool, bool)> = sqlx::query_as(
+        "SELECT (detalhes ->> 'liberado')::boolean, ator_id IS NOT NULL FROM auditoria
+         WHERE acao = 'ia.canal' AND objeto = $1 ORDER BY seq",
+    )
+    .bind(format!("canal:{canal}"))
+    .fetch_all(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(eventos, [(true, true), (false, true)].repeat(3));
+
+    async fn confirmar(admin: &Cliente, rota: &str, mut corpo: Value) {
+        let (status, previa, _) = admin.pedir("PUT", rota, Some(corpo.clone())).await;
+        if status == 409 {
+            assert!(previa["previa"]["ia_retirados"].is_null(), "{previa}");
+            corpo["previa"] = previa["previa"]["previa"].clone();
+            assert_eq!(admin.status("PUT", rota, corpo).await, 204);
+        } else {
+            assert_eq!(status, 204, "{previa}");
+        }
+    }
+    let rota_grupo = format!("/categorias/{grupo}/acessos");
+    confirmar(
+        &admin,
+        &rota_grupo,
+        json!({ "itens": [{ "equipe": equipe, "nivel": 2 }] }),
+    )
+    .await;
+    assert_eq!(chaves(&admin, true, true, &[canal]).await, 204);
+    confirmar(
+        &admin,
+        &rota_grupo,
+        json!({ "itens": [{ "equipe": equipe, "nivel": 1 }] }),
+    )
+    .await;
+    assert!(marcado().await.unwrap());
+
+    let _ana = Cliente::ad(&a, "ana").await;
+    let time: i64 =
+        sqlx::query_scalar("INSERT INTO equipes (nome) VALUES ('Time local') RETURNING id")
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+    let ana: i64 = sqlx::query_scalar("SELECT id FROM usuarios WHERE login = 'ana'")
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap();
+    confirmar(
+        &admin,
+        &format!("/equipes/{time}"),
+        json!({ "membros": [ana], "responsaveis": [] }),
+    )
+    .await;
+    confirmar(
+        &admin,
+        &rota_grupo,
+        json!({ "itens": [{ "equipe": equipe, "nivel": 1 }, { "equipe": time, "nivel": 1 }] }),
+    )
+    .await;
+    // Ana passa a depender só do time local, sem mudar a lista do canal.
+    sqlx::query("UPDATE usuarios SET grupos_ad = '{}' WHERE id = $1")
+        .bind(ana)
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    confirmar(
+        &admin,
+        &format!("/equipes/{time}"),
+        json!({ "membros": [], "responsaveis": [] }),
+    )
+    .await;
+    assert!(marcado().await.unwrap());
+
+    confirmar(
+        &admin,
+        &format!("/canais/{canal}/acessos"),
+        json!({ "itens": [{ "todos": true, "nivel": 1 }] }),
+    )
+    .await;
+    assert!(marcado().await.unwrap());
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn falha_ao_revogar_no_ad_impede_atualizar_e_nao_para_as_outras_contas() {
+    let a = ambiente().await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let _beto = Cliente::ad(&a, "beto").await;
+    assert_eq!(ana.confirmar("senha-ana").await, 204);
+    let (_, t) = token(&a, &ana, programa(&["humanos:ler"])).await;
+    sqlx::query(
+        "UPDATE usuarios SET conferido_em = now() - interval '2 hours' WHERE tipo = 'pessoa'",
+    )
+    .execute(&a.raiz)
+    .await
+    .unwrap();
+    sqlx::query("REVOKE UPDATE ON tokens FROM lastro_app")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    a.ad.mudar("ana", |p| p.grupos.clear());
+    crate::sincronia::sincronizar(&a.estado).await.unwrap();
+
+    let contas: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT login, ad_fresco(u) FROM usuarios u WHERE login IN ('ana', 'beto') ORDER BY login",
+    )
+    .fetch_all(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(contas, [("ana".into(), false), ("beto".into(), true)]);
+    sqlx::query("GRANT UPDATE ON tokens TO lastro_app")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    crate::sincronia::sincronizar(&a.estado).await.unwrap();
+    a.ad.mudar("ana", |p| p.grupos = vec!["equipe".into(), "rede".into()]);
+    crate::sincronia::sincronizar(&a.estado).await.unwrap();
+    assert_eq!(t.status("GET", "/documentos", Value::Null).await, 401);
 }

@@ -330,7 +330,6 @@ impl ApiTokenProvider {
         #[derive(sqlx::FromRow)]
         struct Achado {
             id: i64,
-            token: String,
             escopos: Vec<String>,
             usuario: i64,
             login: String,
@@ -343,7 +342,7 @@ impl ApiTokenProvider {
             "UPDATE tokens t SET usado_em = now() FROM usuarios u
              WHERE t.hash = $1 AND u.id = t.usuario_id AND u.ativo AND t.revogado_em IS NULL
                AND t.expira_em > now() AND (u.tipo <> 'pessoa' OR ad_fresco(u))
-             RETURNING t.id, t.nome AS token, t.escopos, u.id AS usuario, u.login, u.nome, u.tipo,
+             RETURNING t.id, t.escopos, u.id AS usuario, u.login, u.nome, u.tipo,
                        u.emergencia",
         )
         .bind(crate::tokens::hash_do_token(token))
@@ -367,26 +366,19 @@ impl ApiTokenProvider {
         if !permitida(metodo, rota, ia) {
             return Err(Erro::Proibido);
         }
-        if metodo != "GET" {
-            if ia {
-                let limite: i32 =
-                    sqlx::query_scalar("SELECT limite_escritas FROM agentes WHERE usuario_id = $1")
-                        .bind(a.usuario)
-                        .fetch_one(&estado.cfg.pool)
-                        .await?;
-                if !cabe(&estado.escritas, a.usuario, 3600, limite as usize) {
-                    return Err(Erro::Limite);
-                }
+        if metodo != "GET" && ia {
+            let limite: i32 =
+                sqlx::query_scalar("SELECT limite_escritas FROM agentes WHERE usuario_id = $1")
+                    .bind(a.usuario)
+                    .fetch_one(&estado.cfg.pool)
+                    .await?;
+            if !cabe(&estado.escritas, a.usuario, 3600, limite as usize) {
+                return Err(Erro::Limite);
             }
-            sqlx::query("SELECT auditar($1, 'token.escrita', 'token:' || $2, $3)")
-                .bind(a.usuario)
-                .bind(a.id)
-                .bind(json!({ "token": a.token, "metodo": metodo, "rota": rota }))
-                .execute(&estado.cfg.pool)
-                .await?;
         }
         let escopos = (!ia).then_some(a.escopos);
         Ok(Sessao::de_token(
+            a.id,
             a.usuario,
             a.login,
             a.nome,

@@ -152,6 +152,10 @@ fn app(estado: Arc<Estado>, estaticos: &Path) -> Router {
     let api = rotas()
         .fallback(|| async { Erro::NaoEncontrado })
         .layer(from_fn(repetir_disputa))
+        .layer(axum::middleware::from_fn_with_state(
+            estado.clone(),
+            tokens::porta,
+        ))
         .layer(map_response(|mut r: Response| async {
             r.headers_mut()
                 .entry(header::CACHE_CONTROL)
@@ -290,6 +294,9 @@ fn configurar() -> Result<Config, Falha> {
 
 async fn servir() -> Result<(), Falha> {
     let estado = Arc::new(Estado::novo(configurar()?));
+    if let Some(conta) = &estado.cfg.local {
+        sessao::conferir_arquivo_local(&estado.cfg.pool, conta).await?;
+    }
     if let Some(codigo) = &estado.cfg.codigo
         && identidade::primeiro_acesso_aberto(&estado)
             .await

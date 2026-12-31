@@ -186,6 +186,9 @@ fn toda_acao_tem_frase() {
         let texto = std::fs::read_to_string(&f).unwrap();
         for aspa in ['"', '\''] {
             for trecho in texto.split(aspa) {
+                if trecho == "lastro.ator" {
+                    continue;
+                }
                 let Some((a, b)) = trecho.split_once('.') else {
                     continue;
                 };

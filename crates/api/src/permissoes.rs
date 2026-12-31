@@ -469,6 +469,21 @@ pub(crate) struct Exigencia<'a> {
     pub revelam: Option<(i64, Vec<i64>)>,
 }
 
+/// Entradas de leitura da lista efetiva de cada canal marcado.
+pub(crate) async fn listas_ia(conexao: &mut PgConnection) -> Result<Vec<(i64, String)>, Erro> {
+    Ok(sqlx::query_as(
+        "SELECT c.id, CASE WHEN a.todos THEN 'todos'
+                          WHEN a.equipe_id IS NOT NULL THEN 'equipe:' || a.equipe_id
+                          ELSE 'pessoa:' || a.usuario_id END
+         FROM ia_canais i JOIN canais c ON c.id = i.canal_id
+         JOIN acessos a ON (c.lista_propria AND a.canal_id = c.id)
+                       OR (NOT c.lista_propria AND a.categoria_id = c.categoria_id)
+         WHERE a.nivel > 0",
+    )
+    .fetch_all(conexao)
+    .await?)
+}
+
 /// Segue se quem pede já viu exatamente este efeito; senão devolve a prévia, sem gravar nada.
 /// Mudança sem efeito em ninguém segue direto.
 pub(crate) async fn conferir(
@@ -480,6 +495,25 @@ pub(crate) async fn conferir(
 ) -> Result<(), Erro> {
     m.conferir_travas().await?;
     let mut depois = fotografar(&mut m.tx).await?;
+    let mut restritos = Vec::new();
+    if !m.listas_ia.is_empty() {
+        let depois: BTreeSet<_> = listas_ia(&mut m.tx).await?.into_iter().collect();
+        restritos.extend(m.listas_ia.iter().filter_map(|(canal, entrada)| {
+            (!depois.contains(&(*canal, "todos".into()))
+                && !depois.contains(&(*canal, entrada.clone())))
+            .then_some(*canal)
+        }));
+    }
+    let retirados: Vec<i64> = if restritos.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar("DELETE FROM ia_canais WHERE canal_id = ANY($1) RETURNING canal_id")
+            .bind(restritos)
+            .fetch_all(&mut *m.tx)
+            .await?
+    };
+    let mut retirados = retirados;
+    retirados.sort_unstable();
     let mut nome = "";
     if let Some((tipo, id, novo)) = exigencia.novo {
         let id = id.to_string();
@@ -511,10 +545,13 @@ pub(crate) async fn conferir(
         Some((.., inteiro)) => format!("{contexto}{inteiro}"),
         None => contexto.to_string(),
     };
+    let contexto = format!("{contexto}{retirados:?}");
     let chave = &estado.cfg.chave_hmac;
     let (mut efeito, vazio, codigo) =
         previa(&mut m.tx, chave, &m.ator, &antes, &depois, &contexto, nome).await?;
-    if (vazio && alcance.is_none()) || exigencia.visto == Some(codigo.as_str()) {
+    if (vazio && alcance.is_none() && retirados.is_empty())
+        || exigencia.visto == Some(codigo.as_str())
+    {
         return Ok(());
     }
     if let Some((itens, ocultos, _)) = alcance {
@@ -522,6 +559,9 @@ pub(crate) async fn conferir(
         if ocultos {
             efeito["ocultos"] = true.into();
         }
+    }
+    if !retirados.is_empty() {
+        efeito["ia_retirados"] = retirados.len().into();
     }
     efeito["previa"] = codigo.into();
     Err(Erro::Previa(efeito))
@@ -1281,6 +1321,7 @@ async fn mudar_lista(estado: &Estado, eu: &Autenticado, alvo: Alvo, l: Lista) ->
     conferir_pessoas(&mut m.tx, &pessoas).await?;
     conferir_equipes(&mut m.tx, &de_equipes).await?;
     let antes_lista = lista(&mut m.tx, alvo).await?;
+    m.listas_ia = listas_ia(&mut m.tx).await?;
     let antes = fotografar(&mut m.tx).await?;
     if let Some(c) = canal {
         sqlx::query("UPDATE canais SET lista_propria = $2 WHERE id = $1")

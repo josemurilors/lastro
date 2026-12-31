@@ -31,6 +31,7 @@ pub struct Mudanca {
     pub ator: Visao,
     /// Só a emergência e a desativação de conta podem deixar algo sem gerente.
     pub dispensa_gerente: bool,
+    pub(crate) listas_ia: Vec<(i64, String)>,
     administradores: i64,
     sem_gerente: Vec<String>,
 }
@@ -39,10 +40,9 @@ impl Mudanca {
     /// Entra na fila. Só confere quem pede e a fotografia das travas; o poder é de quem chama.
     pub async fn abrir(estado: &Estado, eu: &Autenticado) -> Result<Mudanca, Erro> {
         let mut tx = estado.cfg.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('permissoes'))")
-            .execute(&mut *tx)
-            .await?;
+        exclusiva(&mut tx).await?;
         let ator = Visao::ler(&mut tx, &eu.sessao).await?;
+        definir_ator(&mut tx, ator.usuario).await?;
         let administradores = sqlx::query_scalar(ADMINISTRADORES)
             .fetch_one(&mut *tx)
             .await?;
@@ -51,6 +51,7 @@ impl Mudanca {
             tx,
             dispensa_gerente: ator.emergencia,
             ator,
+            listas_ia: Vec::new(),
             administradores,
             sem_gerente,
         })
@@ -115,6 +116,23 @@ pub async fn entre_mudancas(conexao: &mut PgConnection) -> Result<(), sqlx::Erro
     Ok(())
 }
 
+/// Trava exclusiva, antes de travar linhas que podem revogar tokens.
+pub async fn exclusiva(conexao: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('permissoes'))")
+        .execute(conexao)
+        .await?;
+    Ok(())
+}
+
+/// Identifica o autor para os gatilhos da transação.
+pub async fn definir_ator(conexao: &mut PgConnection, ator: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT definir_ator_auditoria($1)")
+        .bind(ator)
+        .execute(conexao)
+        .await?;
+    Ok(())
+}
+
 /// `definir_usuario_ativo` pela fila, para quem está fora de uma `Mudanca`.
 pub async fn definir_ativo(
     pool: &sqlx::PgPool,
@@ -123,7 +141,7 @@ pub async fn definir_ativo(
     motivo: &str,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    entre_mudancas(&mut tx).await?;
+    exclusiva(&mut tx).await?;
     sqlx::query("SELECT definir_usuario_ativo($1, $2, $3)")
         .bind(usuario)
         .bind(ativo)

@@ -27,6 +27,7 @@ const FRASES: &[(&str, &str, &str)] = &[
     ("token.revogado", "tokens", "revogou o token"),
     ("token.escrita", "tokens", "escreveu por token"),
     ("ia.chaves", "ia", "mudou o que as IAs podem"),
+    ("ia.canal", "ia", "mudou a liberação do canal às IAs"),
     ("ia.alterada", "ia", "ajustou uma IA"),
     ("ia.arquivou", "ia", "arquivou o que uma IA criou"),
     (

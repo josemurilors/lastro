@@ -336,6 +336,7 @@ pub(crate) async fn inserir(
     autor: i64,
     texto: &Texto,
 ) -> Result<i64, sqlx::Error> {
+    let linhas = contagem("", &texto.conteudo).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES ($1, $2, $3) RETURNING id",
     )
@@ -344,7 +345,7 @@ pub(crate) async fn inserir(
     .bind(autor)
     .fetch_one(&mut *conexao)
     .await?;
-    gravar(conexao, id, 0, autor, texto, "", None).await?;
+    gravar(conexao, id, 0, autor, texto, linhas, None).await?;
     Ok(id)
 }
 
@@ -355,11 +356,10 @@ pub(crate) async fn gravar(
     base: i32,
     autor: i64,
     texto: &Texto,
-    anterior: &str,
+    (mais, menos): (i32, i32),
     restaurada_de: Option<i32>,
 ) -> Result<(), sqlx::Error> {
     crate::anexos::vincular(conexao, documento, autor, &texto.conteudo).await?;
-    let linhas = diff::comparar(anterior, &texto.conteudo);
     sqlx::query(
         "INSERT INTO revisoes (documento_id, numero, base_numero, autor_id, titulo, conteudo, resumo,
                                linhas_mais, linhas_menos, restaurada_de)
@@ -371,8 +371,8 @@ pub(crate) async fn gravar(
     .bind(&texto.titulo)
     .bind(&texto.conteudo)
     .bind(&texto.resumo)
-    .bind(linhas.linhas_mais)
-    .bind(linhas.linhas_menos)
+    .bind(mais)
+    .bind(menos)
     .bind(restaurada_de)
     .execute(&mut *conexao)
     .await?;
@@ -474,7 +474,6 @@ async fn buscar_revisao(
     id: i64,
     numero: i32,
 ) -> Result<Value, Erro> {
-    visao.documento(estado, id).await?;
     let v: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object(
             'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo, 'resumo', r.resumo,
@@ -482,10 +481,12 @@ async fn buscar_revisao(
             'criada_em', r.criada_em, 'expurgada', r.expurgada_em IS NOT NULL,
             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia))
          FROM revisoes r JOIN usuarios u ON u.id = r.autor_id
-         WHERE r.documento_id = $1 AND r.numero = $2",
+         JOIN documentos d ON d.id = r.documento_id
+         WHERE r.documento_id = $1 AND r.numero = $2 AND d.canal_id = ANY($3)",
     )
     .bind(id)
     .bind(numero)
+    .bind(&visao.canais)
     .fetch_optional(&estado.cfg.pool)
     .await?;
     v.ok_or(Erro::NaoEncontrado)
@@ -521,21 +522,12 @@ async fn nova_revisao(
         grupo = Some(grupo_dos_segredos(estado, eu, canal, grupo_segredo).await?);
         guardar_no_cofre(estado, &novos).await?;
     }
+    let linhas = contagem(conteudo(&atual), &texto.conteudo).await?;
     let mut tx = estado.cfg.pool.begin().await?;
     let canal = travar(&mut tx, id).await?;
     conferir_na_gravacao(&mut tx, eu, canal, grupo.as_ref()).await?;
     inserir_segredos(estado, &mut tx, &novos, grupo.as_ref(), canal, autor).await?;
-    match gravar(
-        &mut tx,
-        id,
-        base,
-        autor,
-        &texto,
-        conteudo(&atual),
-        restaurada_de,
-    )
-    .await
-    {
+    match gravar(&mut tx, id, base, autor, &texto, linhas, restaurada_de).await {
         Err(e) if codigo(&e).as_deref() == Some("DT409") => {
             drop(tx);
             return Err(Erro::Conflito(buscar_atual(estado, &visao, id).await?.0));
@@ -549,6 +541,7 @@ async fn nova_revisao(
             .execute(&mut *tx)
             .await?;
     }
+    crate::tokens::registrar_escrita(&mut tx, &eu.sessao, &format!("documento:{id}")).await?;
     tx.commit().await?;
     let segredos = relatar(estado, &visao, autor, &novos).await?;
     Ok((
@@ -596,6 +589,7 @@ pub async fn criar(
     conferir_na_gravacao(&mut tx, &eu, n.canal_id, grupo.as_ref()).await?;
     inserir_segredos(&estado, &mut tx, &novos, grupo.as_ref(), n.canal_id, autor).await?;
     let id = inserir(&mut tx, n.canal_id, &n.tipo, autor, &texto).await?;
+    crate::tokens::registrar_escrita(&mut tx, &eu.sessao, &format!("documento:{id}")).await?;
     tx.commit().await?;
     let segredos = relatar(&estado, &visao, autor, &novos).await?;
     Ok((
@@ -835,7 +829,7 @@ pub async fn diff(
     let visao = Visao::de(&estado, &eu.sessao).await?;
     let de = buscar_revisao(&estado, &visao, id, i.de).await?;
     let ate = buscar_revisao(&estado, &visao, id, i.ate).await?;
-    Ok(Json(diff::comparar(conteudo(&de), conteudo(&ate))))
+    Ok(Json(comparar(conteudo(&de), conteudo(&ate)).await?))
 }
 
 #[derive(Deserialize)]
@@ -856,12 +850,39 @@ pub async fn arquivar(
     conferir_na_gravacao(&mut tx, &eu, canal, None).await?;
     let alheio = "SELECT EXISTS (SELECT FROM documentos WHERE id = $1 AND criado_por <> $2)";
     visao.so_o_que_criou(&mut tx, alheio, id).await?;
-    sqlx::query("SELECT arquivar_documento($1, $2, $3)")
-        .bind(id)
-        .bind(eu.sessao.usuario)
-        .bind(a.arquivado)
-        .execute(&mut *tx)
-        .await?;
+    let gravou = sqlx::query(
+        "SELECT arquivar_documento($1, $2, $3) FROM documentos
+         WHERE id = $1 AND (arquivado_em IS NOT NULL) <> $3",
+    )
+    .bind(id)
+    .bind(eu.sessao.usuario)
+    .bind(a.arquivado)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        != 0;
+    if gravou {
+        crate::tokens::registrar_escrita(&mut tx, &eu.sessao, &format!("documento:{id}")).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+static COMPARACOES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn comparar(antes: &str, depois: &str) -> Result<diff::Diff, sqlx::Error> {
+    let vaga = COMPARACOES.acquire().await.map_err(std::io::Error::other)?;
+    let (antes, depois) = (antes.to_owned(), depois.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let _vaga = vaga;
+        diff::comparar(&antes, &depois)
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e).into())
+}
+
+/// Conta linhas alteradas antes de travar o documento.
+pub(crate) async fn contagem(antes: &str, depois: &str) -> Result<(i32, i32), sqlx::Error> {
+    let diff = comparar(antes, depois).await?;
+    Ok((diff.linhas_mais, diff.linhas_menos))
 }

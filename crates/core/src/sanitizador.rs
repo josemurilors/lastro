@@ -92,6 +92,15 @@ pub fn candidatas(chave: &[u8], texto: &str) -> Vec<Vec<u8>> {
     vistas.into_iter().collect()
 }
 
+/// Procura no texto uma das impressões de senha já cadastradas.
+pub fn tem_impressao(chave: &[u8], texto: &str, impressoes: &HashSet<Vec<u8>>) -> bool {
+    let mut achou = false;
+    janelas(texto, |janela| {
+        achou = achou || impressoes.contains(&hmac(chave, janela));
+    });
+    achou
+}
+
 /// A senha está no texto, pelos mesmos critérios do filtro? Para quem tem a senha em mãos.
 pub fn aparece(senha: &str, texto: &str) -> bool {
     let Some(alvo) = alvo(senha).map(str::to_lowercase) else {

@@ -53,17 +53,20 @@ Instalação que já tem `LDAP_URL` e não tem `AUTH_MODE` continua como `both`,
 
 ## Tokens
 - Enviados só em `Authorization: Bearer`, nunca em endereço. Começam com `lastro_`, aparecem uma vez e só o hash é guardado. Validade padrão de 90 dias, máxima de 1 ano. Mostram último uso.
-- Refazer ou trocar a senha e desativar a conta revogam os tokens da pessoa.
+- Refazer ou trocar a senha e desativar a conta revogam os tokens da pessoa. Sair do grupo de acesso do AD também revoga.
+- A primeira subida registra a impressão do arquivo de emergência. Uma troca posterior por `infra/conta-local.sh` revoga os tokens dessa conta na subida da API.
 - **De uma pessoa** (script, Obsidian): escopos `humanos:ler`, `humanos:escrever`, `ia:ler`, `ia:escrever`. Vale o **menor** entre o escopo e o que a pessoa pode naquele momento. Pessoa desativada, token parado.
 - Criar IA ou trocar o token dela exige os poderes `agentes` e `espaco_ia`, e ver todos os canais marcados para as IAs.
-- **De uma IA**: identidade própria, criada por quem tem o poder `agentes`, com as regras de `espacos.md`. Nunca escreve no espaço espaço Humanoss, mesmo que peçam.
+- **De uma IA**: identidade própria, criada por quem tem o poder `agentes`, com as regras de `espacos.md`. Nunca escreve no espaço Humanos, mesmo que peçam.
 - Ao criar, a primeira pergunta é "Quem vai usar?": *um programa meu* ou *uma IA*.
-- Nenhum token mostra ou troca senha, muda permissão, cria token, lê a auditoria ou exporta o que o dono não vê. Limite de pedidos por token; cada uso de escrita vai para a auditoria com o nome do token.
+- Nenhum token mostra ou troca senha, muda permissão, cria token, lê a auditoria ou exporta o que o dono não vê. Limite de pedidos por token; cada gravação por token vai para a auditoria na mesma transação, com o ID do token.
 
 ## O que as IAs podem
 Duas chaves simples em **Configurações › IA**, com efeito imediato, inclusive sobre token já emitido:
-- **Permitir que a IA leia o espaço espaço Humanoss**: desligada. Ligar já basta: libera os canais abertos. Canal restrito nunca entra junto; só marcado um a um em "Escolher canais", que é opcional e fica recolhido. A tela diz quantas páginas ficaram visíveis. Senha nunca vai, só o rótulo.
+- **Permitir que a IA leia o espaço Humanos**: desligada. Ligar já basta: libera os canais abertos. Canal restrito nunca entra junto; só marcado um a um em "Escolher canais", que é opcional e fica recolhido. A tela diz quantas páginas ficaram visíveis. Texto com senha protegida é omitido. Anexos binários seguem como estão.
 - **Permitir que a IA escreva no espaço IA**: ligada. Desligar pausa a escrita de todas.
+
+Ao restringir quem vê um canal, a liberação dele para as IAs cai. Vale também para restrição herdada do grupo. Ampliar o acesso preserva as liberações atuais. Reabrir o canal não restaura a marcação. Canais abertos seguem a chave de leitura. Canais restritos podem ser marcados de novo. Ao liberar um canal, quem usa uma IA com token pode ler o canal por ela.
 
 Desligada, o espaço Humanos não existe para a IA: nem título, nem contagem, nem "Citada em".
 
@@ -94,7 +97,7 @@ Cada uma termina com a lista exata de arquivos criados e alterados, as variávei
 3. Primeiro acesso fora de loopback sem código é recusado; dois ao mesmo tempo criam uma conta; depois de criada, 404.
 4. Mesma pessoa e mesmas permissões, entrando por local, AD e token com todos os escopos: as mesmas respostas em todas as rotas de leitura.
 5. Token acima do que a pessoa pode não ganha nada; perder a permissão vale no pedido seguinte; revogado e vencido dão 401.
-6. IA com a chave desligada: nada do espaço espaço Humanoss em nenhuma rota, busca, referência, erro ou tempo de resposta que denuncie; tentativa de escrever no espaço espaço Humanoss recusada com qualquer chave.
+6. IA com a chave desligada: nada do espaço Humanos em nenhuma rota, busca, referência, erro ou tempo de resposta que denuncie; tentativa de escrever no espaço Humanos recusada com qualquer chave.
 7. Com AD, uma pessoa de cada grupo ligado recebe o mesmo que uma conta local do mesmo modelo. Sem AD, uma varredura da tela e das respostas não acha os termos escondidos.
 8. Exportar tudo, importar em instalação vazia e exportar de novo dá os mesmos textos; YAML lido por um leitor de verdade; nenhuma senha cadastrada nos arquivos.
 9. Instalação atual atualiza sem mudar quem entra nem o que cada um vê.
