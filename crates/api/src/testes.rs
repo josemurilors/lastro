@@ -1398,6 +1398,9 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         caso(metodo, rota, caminho, corpo, true);
     }
     for (metodo, rota, corpo) in [
+        ("post", "/anexos", json!({})),
+        ("get", "/anexos/{id}", Value::Null),
+        ("delete", "/anexos/{id}", json!({"motivo": "teste"})),
         ("post", "/contas", json!({ "login": "ana", "nome": "" })),
         ("post", "/contas/{id}/senha", json!({})),
         ("put", "/contas/{id}/ativa", json!({ "ativa": false })),
@@ -2180,3 +2183,320 @@ mod registros;
 
 #[path = "testes_telas.rs"]
 mod telas;
+
+#[path = "../tests/comum/png.rs"]
+mod png_sintetico;
+
+/// Exercita a visibilidade e a limpeza pela API em um banco descartável.
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn anexo_publicado_sobrevive_limpeza_e_exclusao_preserva_historico() {
+    use std::io::Cursor;
+    let a = ambiente().await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let beto = Cliente::ad(&a, "beto").await;
+    let local = Cliente::local(&a).await;
+
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 3)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let enviar = |bytes: Vec<u8>| {
+        ana.app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/anexos")
+                .header(header::COOKIE, ana.cookie.as_ref().unwrap())
+                .header("x-csrf", ana.csrf.as_ref().unwrap())
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+    };
+    let mut grande = Cursor::new(Vec::new());
+    image::DynamicImage::new_luma8(4100, 10000)
+        .write_to(&mut grande, image::ImageFormat::Png)
+        .unwrap();
+    for entrada in [
+        b"<html>".as_slice(),
+        b"<svg/>",
+        b"PK\x03\x04",
+        b"\x89PNG\r\n\x1a\n",
+        grande.get_ref(),
+        &png_sintetico::png(60_000, 60_000, &[], &png_sintetico::zlib_zeros(8 * 33)),
+    ] {
+        assert_eq!(enviar(entrada.to_vec()).await.unwrap().status(), 422);
+        let pedido = Request::builder()
+            .uri("/healthz")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(a.app.clone().oneshot(pedido).await.unwrap().status(), 200);
+    }
+    let resposta = enviar(png.get_ref().clone()).await.unwrap();
+    assert_eq!(resposta.status(), 201);
+    let bytes = axum::body::to_bytes(resposta.into_body(), 1024)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = v["id"].as_str().unwrap();
+    let rota = format!("/anexos/{id}");
+    let (status, _, headers) = ana.pedir("GET", &rota, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(beto.pedir("GET", &rota, None).await.0, 404);
+
+    let resposta = enviar(png.get_ref().clone()).await.unwrap();
+    let bytes = axum::body::to_bytes(resposta.into_body(), 1024)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    let abandonada = v["id"].as_str().unwrap();
+    sqlx::query("UPDATE anexos SET criado_em = now() - interval '25 hours'")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    let autor = sqlx::query_scalar("SELECT autor_id FROM anexos WHERE id = $1")
+        .bind(id)
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap();
+    let texto = crate::documentos::Texto {
+        titulo: "Com imagem".into(),
+        conteudo: format!("![Descrição](anexo:{id})"),
+        resumo: String::new(),
+    };
+    let mut tx = a.estado.cfg.pool.begin().await.unwrap();
+    crate::fila::entre_mudancas(&mut tx).await.unwrap();
+    let documento = crate::documentos::inserir(&mut tx, 1, "doc", autor, &texto)
+        .await
+        .unwrap();
+    crate::anexos::limpar(&a.estado).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        ana.pedir("GET", &format!("/anexos/{abandonada}"), None)
+            .await
+            .0,
+        404
+    );
+    ana.doc(
+        "Rascunho vencido",
+        &format!("![Descrição](anexo:{abandonada})"),
+    )
+    .await;
+    assert_eq!(beto.pedir("GET", &rota, None).await.0, 200);
+    assert_eq!(
+        local
+            .status("DELETE", &rota, json!({"motivo":"imagem indevida"}))
+            .await,
+        428
+    );
+    assert_eq!(local.confirmar(SENHA_LOCAL).await, 204);
+    let grupo = criar(
+        &local,
+        "/categorias",
+        json!({"nome": "Reservado", "grupo_leitura": "rede"}),
+    )
+    .await;
+    let canal = criar(
+        &local,
+        "/canais",
+        json!({"categoria_id": grupo, "nome": "restrito", "grupo_leitura": null}),
+    )
+    .await;
+    sqlx::query("UPDATE documentos SET canal_id = $2 WHERE id = $1")
+        .bind(documento)
+        .bind(canal)
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    assert_eq!(beto.pedir("GET", &rota, None).await.0, 404);
+    beto.doc("Referência sem acesso", &texto.conteudo).await;
+    assert_eq!(
+        beto.pedir("GET", &rota, None).await,
+        beto.pedir("GET", &format!("/anexos/{abandonada}"), None)
+            .await
+    );
+    assert_eq!(ana.pedir("GET", &rota, None).await.0, 200);
+    assert_eq!(
+        local
+            .status("DELETE", &rota, json!({"motivo":"imagem indevida"}))
+            .await,
+        204
+    );
+    assert_eq!(ana.pedir("GET", &rota, None).await.0, 410);
+    assert_eq!(beto.pedir("GET", &rota, None).await.0, 404);
+    let mantendo = json!({"base_numero":1, "titulo":"Imagem apagada",
+        "conteudo":texto.conteudo});
+    assert_eq!(
+        ana.status(
+            "POST",
+            &format!("/documentos/{documento}/revisoes"),
+            mantendo
+        )
+        .await,
+        201
+    );
+
+    let apagada: bool = sqlx::query_scalar("SELECT conteudo IS NULL FROM anexos WHERE id = $1")
+        .bind(id)
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap();
+    assert!(apagada);
+    let evento: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auditoria WHERE acao = 'anexo.apagado' AND objeto = $1",
+    )
+    .bind(format!("anexo:{id}"))
+    .fetch_one(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(evento, 1);
+    let historico: String =
+        sqlx::query_scalar("SELECT conteudo FROM revisoes WHERE documento_id = $1 AND numero = 1")
+            .bind(documento)
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+    assert_eq!(historico, texto.conteudo);
+    a.ad.mudar("ana", |p| p.grupos.retain(|g| g != "rede"));
+    crate::sincronia::sincronizar(&a.estado).await.unwrap();
+    assert_eq!(ana.pedir("GET", &rota, None).await.0, 404);
+
+    let resposta = enviar(png.into_inner()).await.unwrap();
+    let bytes = axum::body::to_bytes(resposta.into_body(), 1024)
+        .await
+        .unwrap();
+    let dados: Value = serde_json::from_slice(&bytes).unwrap();
+    let disputado = dados["id"].as_str().unwrap();
+    let conteudo = format!("![Descrição](anexo:{disputado})");
+    let (primeiro, segundo) = tokio::join!(
+        ana.doc("Primeira página", &conteudo),
+        ana.doc("Segunda página", &conteudo),
+    );
+    let dona: i64 = sqlx::query_scalar("SELECT documento_id FROM anexos WHERE id = $1")
+        .bind(disputado)
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap();
+    assert!([primeiro, segundo].contains(&dona));
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn pacote_com_imagem_mantem_arquivos_ao_reexportar() {
+    use std::{fs, io::Cursor};
+    let a = ambiente().await;
+    let b = ambiente().await;
+    let _local_a = Cliente::local(&a).await;
+    let _local_b = Cliente::local(&b).await;
+    let id = crate::anexos::novo_id().unwrap();
+    let com_exif = crate::anexos::novo_id().unwrap();
+    let raiz = std::env::temp_dir().join(format!("lastro-pacote-{id}"));
+    let entrada = raiz.join("entrada");
+    let primeira = raiz.join("primeira");
+    let segunda = raiz.join("segunda");
+    for pasta in [
+        entrada.join("_imagens"),
+        entrada.join("notas"),
+        primeira.clone(),
+        segunda.clone(),
+    ] {
+        fs::create_dir_all(pasta).unwrap();
+    }
+    let manifesto = json!({
+        "formato": "lastro-pacote/2", "nome": "ilustracoes", "grupo": "Ilustracoes",
+        "criado_em": "2026-01-01", "canais": [{"pasta": "notas", "nome": "notas"}]
+    });
+    fs::write(entrada.join("pacote.json"), manifesto.to_string()).unwrap();
+    fs::write(
+        entrada.join("notas/um.md"),
+        format!("---\ntitulo: Um\ntipo: doc\n---\n![Amostra](../_imagens/{id}.jpg)\n![Foto com EXIF](../_imagens/{com_exif}.jpg)\n"),
+    )
+    .unwrap();
+    use image::ImageEncoder;
+    let mut ruido = 936u32;
+    let pixels = image::RgbImage::from_fn(2700, 1550, |_, _| {
+        image::Rgb(std::array::from_fn(|_| {
+            ruido ^= ruido << 13;
+            ruido ^= ruido >> 17;
+            ruido ^= ruido << 5;
+            ruido as u8
+        }))
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .write_image(pixels.as_raw(), 2700, 1550, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut png = Cursor::new(Vec::new());
+    image::load_from_memory(&jpeg)
+        .unwrap()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    assert!(
+        jpeg.len() <= crate::anexos::limite_envio(),
+        "JPEG: {} bytes",
+        jpeg.len()
+    );
+    assert!(
+        png.get_ref().len() > crate::anexos::limite_envio(),
+        "PNG: {} bytes",
+        png.get_ref().len()
+    );
+    fs::write(entrada.join(format!("_imagens/{id}.jpg")), &jpeg).unwrap();
+    let mut jpeg_exif = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_exif, 90);
+    encoder
+        .set_exif_metadata(
+            b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
+        )
+        .unwrap();
+    encoder
+        .encode_image(&image::DynamicImage::new_rgb8(3, 2))
+        .unwrap();
+    fs::write(entrada.join(format!("_imagens/{com_exif}.jpg")), &jpeg_exif).unwrap();
+    crate::pacote::importar(&a.estado, &entrada, true, Some("todos"))
+        .await
+        .unwrap();
+    crate::pacote::exportar(&a.estado, "Ilustracoes", &primeira, false)
+        .await
+        .unwrap();
+    crate::pacote::importar(&b.estado, &primeira, true, Some("todos"))
+        .await
+        .unwrap();
+    crate::pacote::exportar(&b.estado, "Ilustracoes", &segunda, false)
+        .await
+        .unwrap();
+    for arquivo in [
+        "pacote.json".into(),
+        "notas/um.md".into(),
+        format!("_imagens/{id}.jpg"),
+        format!("_imagens/{com_exif}.jpg"),
+    ] {
+        assert_eq!(
+            fs::read(primeira.join(&arquivo)).unwrap(),
+            fs::read(segunda.join(arquivo)).unwrap()
+        );
+    }
+    assert_eq!(
+        fs::read(primeira.join(format!("_imagens/{id}.jpg"))).unwrap(),
+        jpeg
+    );
+    let tratado = fs::read(primeira.join(format!("_imagens/{com_exif}.jpg"))).unwrap();
+    assert_ne!(tratado, jpeg_exif);
+    let mut decoder = image::ImageReader::new(Cursor::new(tratado))
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    use image::ImageDecoder;
+    assert!(decoder.exif_metadata().unwrap().is_none());
+    assert_eq!(decoder.dimensions(), (2, 3));
+    fs::write(primeira.join(format!("_imagens/{com_exif}.jpg")), &jpeg).unwrap();
+    for aplicar in [false, true] {
+        let erro = crate::pacote::importar(&b.estado, &primeira, aplicar, Some("todos"))
+            .await
+            .unwrap_err();
+        assert_eq!(erro.to_string(), "conflito de imagem no pacote");
+    }
+    fs::remove_dir_all(raiz).unwrap();
+}

@@ -16,6 +16,7 @@ No Markdown: `![descrição](anexo:ID)`. Imagem de outro site continua virando l
 ## O que aceita
 - PNG, JPEG e WebP, até 10 MB e 40 megapixels. O tipo é o do conteúdo, nunca o do nome ou do cabeçalho enviado. SVG, GIF e HEIC são recusados com mensagem que diz o que usar.
 - A API **decodifica e grava de novo** a imagem: some localização, aparelho e qualquer dado escondido; a rotação da câmera é aplicada antes. PNG continua PNG; JPEG sai com qualidade 90; WebP sai sem perda ou como PNG, se for menor.
+- Cores de fotos com perfil amplo podem mudar um pouco após o tratamento.
 - Limite de memória e de tempo na decodificação, e no máximo duas ao mesmo tempo. Imagem corrompida ou bomba de descompressão dá erro 422, sem derrubar a API.
 
 ## Onde fica
