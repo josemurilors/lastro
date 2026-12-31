@@ -67,35 +67,3 @@ pub async fn feed(
     .await?;
     Ok(pagina(itens, limite))
 }
-
-/// Pessoas, sem a conta de emergência.
-pub async fn usuarios(State(estado): State<Arc<Estado>>, eu: Autenticado) -> Resposta {
-    let v = Visao::de(&estado, &eu.sessao).await?;
-    let itens: Value = sqlx::query_scalar(
-        "SELECT coalesce(jsonb_agg(
-            jsonb_build_object('id', u.id, 'nome', u.nome, 'login', u.login, 'ativo', u.ativo,
-                               'tipo', u.tipo, 'desativado_em', u.desativado_em)
-            || CASE WHEN $1 THEN jsonb_build_object('administrador', administrador(u.id))
-               ELSE '{}' END
-            || CASE WHEN $1 AND NOT u.ativo THEN jsonb_build_object('segredos_revelados', (
-                 SELECT coalesce(jsonb_agg(DISTINCT jsonb_build_object('id', s.id, 'rotulo', s.rotulo)), '[]')
-                 FROM auditoria a JOIN segredos s ON a.objeto = 'segredo:' || s.id
-                 WHERE a.acao = 'segredo.revelado' AND a.ator_id = u.id AND s.id = ANY($2)))
-               ELSE '{}' END
-            ORDER BY u.nome), '[]')
-         FROM usuarios u WHERE NOT u.emergencia",
-    )
-    .bind(v.administrador || v.pode("pessoas"))
-    .bind(&v.segredos)
-    .fetch_one(&estado.cfg.pool)
-    .await?;
-    Ok(Json(json!({ "itens": itens })))
-}
-
-/// Público: a tela de entrada precisa saber o que mostrar. Só dois booleanos.
-pub async fn config(State(estado): State<Arc<Estado>>) -> Json<Value> {
-    Json(json!({
-        "ad": estado.cfg.diretorio.is_some(),
-        "cofre": estado.cfg.cofre.disponivel().await.is_ok(),
-    }))
-}

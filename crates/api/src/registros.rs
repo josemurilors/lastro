@@ -311,13 +311,13 @@ pub async fn consultar(
                    'copia', (SELECT quando FROM auditoria WHERE acao = 'copia.feita' ORDER BY seq DESC LIMIT 1),
                    'copia_falhou', (SELECT a.quando FROM auditoria a WHERE a.acao = 'copia.falhou' AND a.seq >
                        coalesce((SELECT max(seq) FROM auditoria WHERE acao = 'copia.feita'), 0)
-                     ORDER BY a.seq DESC LIMIT 1),
-                   'ad_conferido', (SELECT max(conferido_em) FROM usuarios WHERE tipo = 'pessoa'))",
+                     ORDER BY a.seq DESC LIMIT 1))",
             )
             .fetch_one(pool)
             .await?;
+            s["ad_conferido"] = crate::identidade::ad_conferido(pool).await?;
             s["cofre"] = estado.cfg.cofre.disponivel().await.is_ok().into();
-            s["ad"] = estado.cfg.diretorio.is_some().into();
+            s["ad"] = estado.cfg.modo.usa_ad().into();
             s
         }
         "integridade" => {

@@ -1463,6 +1463,15 @@ mod conferencia {
             chave_hmac: c.chave_hmac.clone(),
             grupo_acesso: c.grupo_acesso.clone(),
             grupo_admin: c.grupo_admin.clone(),
+            modo: crate::identidade::Modo::Both,
+            endereco: crate::identidade::Endereco::ler(
+                "127.0.0.1",
+                "localhost",
+                "",
+                crate::identidade::Modo::Both,
+            )
+            .unwrap(),
+            codigo: None,
         }));
         let outro = Cliente {
             app: crate::app(estado, &dir),

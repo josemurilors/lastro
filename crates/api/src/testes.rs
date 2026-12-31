@@ -20,6 +20,7 @@ use tower::ServiceExt;
 
 use crate::{
     estado::{Config, ContaLocal, Estado},
+    identidade::{Endereco, Modo},
     ldap::{Conferidas, Diretorio, ErroAd, Futuro, GrupoAd, Pessoa},
 };
 
@@ -138,6 +139,11 @@ fn opcoes(usuario: &str, senha: &str, banco: &str) -> PgConnectOptions {
 }
 
 async fn ambiente_com(cofre_url: Option<&str>) -> Ambiente {
+    ambiente_sob(cofre_url, |_| {}).await
+}
+
+/// `ajustar` muda a configuração antes de a API subir.
+async fn ambiente_sob(cofre_url: Option<&str>, ajustar: impl FnOnce(&mut Config)) -> Ambiente {
     static N: AtomicUsize = AtomicUsize::new(0);
     let banco = format!(
         "t_{}_{}",
@@ -173,7 +179,7 @@ async fn ambiente_com(cofre_url: Option<&str>) -> Ambiente {
     ad.conta("chefe", &["equipe", "equipe-admin"]);
     ad.conta("fora", &["outros"]);
 
-    let estado = Arc::new(Estado::novo(Config {
+    let mut cfg = Config {
         pool,
         cofre,
         diretorio: Some(ad.clone()),
@@ -184,27 +190,36 @@ async fn ambiente_com(cofre_url: Option<&str>) -> Ambiente {
         chave_hmac: b"chave-de-teste-com-32-caracteres".to_vec(),
         grupo_acesso: "equipe".into(),
         grupo_admin: "equipe-admin".into(),
-    }));
-    // Como na instalação: o vínculo do grupo de administradores nasce pendente e é confirmado.
-    crate::permissoes::preparar_administradores(&estado)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE equipe_ad SET guid = $1::uuid WHERE nome = 'equipe-admin'")
-        .bind(guid_de_grupo("equipe-admin"))
-        .execute(&raiz)
-        .await
-        .unwrap();
-    // As equipes que a conversão criaria dos grupos em uso, já confirmadas.
-    for nome in ["equipe", "rede", "outros"] {
-        sqlx::query(
-            "WITH e AS (INSERT INTO equipes (nome) VALUES ($1) RETURNING id)
+        modo: Modo::Both,
+        endereco: Endereco::ler("127.0.0.1", "lastro.localhost", "", Modo::Both).unwrap(),
+        codigo: None,
+    };
+    ajustar(&mut cfg);
+    // Sem AD e sem `conta_local`: instalação nova, sem o que os outros testes preparam.
+    let nova = cfg.diretorio.is_none() && cfg.local.is_none();
+    let estado = Arc::new(Estado::novo(cfg));
+    if !nova {
+        // Como na instalação: o vínculo do grupo de administradores nasce pendente e é confirmado.
+        crate::permissoes::preparar_administradores(&estado)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE equipe_ad SET guid = $1::uuid WHERE nome = 'equipe-admin'")
+            .bind(guid_de_grupo("equipe-admin"))
+            .execute(&raiz)
+            .await
+            .unwrap();
+        // As equipes que a conversão criaria dos grupos em uso, já confirmadas.
+        for nome in ["equipe", "rede", "outros"] {
+            sqlx::query(
+                "WITH e AS (INSERT INTO equipes (nome) VALUES ($1) RETURNING id)
              INSERT INTO equipe_ad (equipe_id, nome, guid) SELECT id, $1, $2::uuid FROM e",
-        )
-        .bind(nome)
-        .bind(guid_de_grupo(nome))
-        .execute(&raiz)
-        .await
-        .unwrap();
+            )
+            .bind(nome)
+            .bind(guid_de_grupo(nome))
+            .execute(&raiz)
+            .await
+            .unwrap();
+        }
     }
     let app = crate::app(estado.clone(), &dir);
     Ambiente {
@@ -1107,7 +1122,10 @@ async fn config_e_publica_e_so_diz_o_que_esta_ligado() {
         };
         let (status, v, _) = ninguem.pedir("GET", "/config", None).await;
         assert_eq!(status, 200);
-        assert_eq!(v, json!({ "ad": true, "cofre": cofre }));
+        assert_eq!(
+            v,
+            json!({ "ad": true, "cofre": cofre, "aberto": false, "primeiro_acesso": false, "codigo": false })
+        );
     }
 }
 
@@ -1439,6 +1457,11 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         ),
         false,
     );
+    // Sem sessão e só em instalação nova ou em `none`: aqui as duas são 404.
+    for rota in ["/primeiro-acesso", "/sessao/aberta"] {
+        let corpo = json!({ "nome": "x", "login": "x", "senha": "uma senha bem comprida" });
+        caso("post", rota, rota.into(), Some(corpo), true);
+    }
     caso("delete", "/sessao", "/sessao".into(), None, false);
     let troca = json!({ "atual": "x", "nova": "uma senha bem comprida" });
     caso(
@@ -1782,6 +1805,15 @@ fn com_cofre(a: &Ambiente, url: &str) -> Ambiente {
         chave_hmac: a.estado.cfg.chave_hmac.clone(),
         grupo_acesso: "equipe".into(),
         grupo_admin: "equipe-admin".into(),
+        modo: crate::identidade::Modo::Both,
+        endereco: crate::identidade::Endereco::ler(
+            "127.0.0.1",
+            "localhost",
+            "",
+            crate::identidade::Modo::Both,
+        )
+        .unwrap(),
+        codigo: None,
     }));
     Ambiente {
         app: crate::app(estado.clone(), &std::env::temp_dir()),
@@ -1804,6 +1836,15 @@ fn com_outro_arquivo(a: &Ambiente, senha: &str) -> Ambiente {
         chave_hmac: a.estado.cfg.chave_hmac.clone(),
         grupo_acesso: "equipe".into(),
         grupo_admin: "equipe-admin".into(),
+        modo: crate::identidade::Modo::Both,
+        endereco: crate::identidade::Endereco::ler(
+            "127.0.0.1",
+            "localhost",
+            "",
+            crate::identidade::Modo::Both,
+        )
+        .unwrap(),
+        codigo: None,
     }));
     Ambiente {
         app: crate::app(estado.clone(), &std::env::temp_dir()),
@@ -2180,3 +2221,6 @@ mod registros;
 
 #[path = "testes_telas.rs"]
 mod telas;
+
+#[path = "testes_identidade.rs"]
+mod identidade;

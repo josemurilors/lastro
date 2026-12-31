@@ -92,10 +92,14 @@ function Estado() {
             {s.copia ? quando(s.copia) : 'não sei (nenhuma registrada)'}
             {s.copia_falhou && <div>Atenção: a cópia falhou em {quando(s.copia_falhou)}</div>}
           </dd>
-          <dt>Última conferência com o AD</dt>
-          <dd>
-            {!s.ad ? 'sem AD' : !s.ad_conferido ? 'não sei' : adAtrasado ? `Atenção: atrasada, ${quando(s.ad_conferido)}` : quando(s.ad_conferido)}
-          </dd>
+          {s.ad && (
+            <>
+              <dt>Última conferência com o AD</dt>
+              <dd>
+                {!s.ad_conferido ? 'não sei' : adAtrasado ? `Atenção: atrasada, ${quando(s.ad_conferido)}` : quando(s.ad_conferido)}
+              </dd>
+            </>
+          )}
         </dl>
       )}
     </section>

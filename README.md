@@ -30,14 +30,28 @@
 Requisitos: Docker com Compose, `openssl` e as portas 80 e 443 livres.
 
 ```bash
-infra/preparar.sh               # segredos locais em ./segredos (não sobrescreve)
-docker compose build
-infra/conta-local.sh meu-login  # pede a senha sem eco
-docker compose up -d
-curl -k https://lastro.localhost/healthz
+infra/instalar.sh   # prepara os segredos, constrói e sobe tudo
 ```
 
-Abra `https://lastro.localhost` e entre com a conta criada. O certificado vem da autoridade local do Caddy: o navegador avisa na primeira vez, e o `curl` pede `-k`.
+Numa instalação nova, abra `http://localhost` e preencha **Criar sua conta**: é a primeira conta, já Administrador. Não há certificado nem `.env` para editar.
+
+Numa instalação que já existe (há `.env` ou `segredos/`), o script não muda o `.env` nem o endereço, mas **reconstrói a imagem e recria os contêineres**: faça uma cópia antes. O padrão continua `https://lastro.localhost`, com o certificado da autoridade local do Caddy (o navegador avisa na primeira vez, e o `curl` pede `-k`).
+
+`infra/conta-local.sh <login>` cria a conta local de emergência pelo terminal e serve para recuperar o acesso. Os comandos `infra/pacote.sh` que gravam conteúdo precisam dela.
+
+## Como se entra
+
+| Variável no `.env` | Valores | Sem valor |
+| --- | --- | --- |
+| `AUTH_MODE` | `local`, `ldap` (AD e conta de emergência), `both`, `none` (sem login) | `local`; com `LDAP_URL`, `both` |
+| `LASTRO_TLS` | `sim` (HTTPS) ou `nao` (HTTP) | `sim` |
+| `LASTRO_IMAGEM` | etiqueta da imagem, para uma segunda instalação na mesma máquina | `lastro:0.1.0` |
+
+`none` e `LASTRO_TLS=nao` só sobem com `ENDERECO_BIND` em `127.0.0.1` ou `::1` **e** `LASTRO_HOST` igual a `localhost` ou `*.localhost`. VPN não conta como este computador. Para mudar, edite o `.env` e rode `docker compose up -d`.
+
+**Primeiro acesso.** Sem nenhuma conta (e sem AD), o endereço abre **Criar sua conta**. Fora deste computador a tela pede também o código de instalação, que só aparece em `docker compose logs api` e muda a cada reinício. Criada a conta, a rota deixa de existir.
+
+**Sem login (`none`).** A página abre já como o Administrador local mais antigo. Mostrar senha e mudar permissão continuam pedindo a senha da conta. **Qualquer programa deste computador, inclusive uma IA, pode agir como você**, e ler e escrever tudo o que você lê e escreve.
 
 ## 1. Objetivo
 
@@ -60,7 +74,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 | Item | Especificação | Estado |
 | --- | --- | --- |
 | Interface de documentação no lugar do jeito de chat | [docs/leitura.md](docs/leitura.md) | especificado |
-| Uso pessoal sem AD nem certificado, tokens, exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado |
+| Tokens, identidade das IAs, sessões e exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado (entrada sem AD nem certificado já pronta) |
 | Imagens nas páginas | [docs/anexos.md](docs/anexos.md) | especificado |
 | Terminal com agentes de IA, local ou por SSH | [docs/terminal.md](docs/terminal.md) | especificado |
 | Identidade própria para cada IA | [docs/espacos.md](docs/espacos.md) | especificado |
@@ -72,8 +86,8 @@ O código, o Compose e o banco são os mesmos; muda o `.env` (veja [.env.example
 
 | | Pessoal | Servidor |
 | --- | --- | --- |
-| Endereço | `https://lastro.localhost`, só loopback | `ENDERECO_BIND` e `LASTRO_HOST` da sua rede |
-| Entrada | conta local | AD por LDAPS (`LDAP_*`) e conta local de emergência |
+| Endereço | `http://localhost` (instalação nova), só loopback | `ENDERECO_BIND` e `LASTRO_HOST` da sua rede |
+| Entrada | conta local, ou sem login (`AUTH_MODE=none`) | AD por LDAPS (`LDAP_*`) e conta local de emergência |
 | Cofre | opcional | ligado |
 
 **O login da conta local não pode existir no AD.** Com o mesmo login, a pessoa do AD não consegue entrar.
@@ -174,13 +188,14 @@ Com AD, recrie também `segredos/senha_ldap`, `segredos/ldap_ca` e as variáveis
 
 ## 6. API
 
-Tudo em `/api`, JSON, cookie `__Host-` e cabeçalho `x-csrf` nas escritas (menos nas duas entradas).
+Tudo em `/api`, JSON, cookie de sessão (`__Host-` com HTTPS) e cabeçalho `x-csrf` nas escritas (menos nas quatro rotas que abrem sessão).
 
 | Método e rota | Função |
 | --- | --- |
 | `POST /sessao`, `/sessao/local` | entrar pelo AD ou pela conta local |
 | `GET`, `DELETE /sessao`; `POST /sessao/confirmar`, `/sessao/senha` | quem sou, sair, confirmar senha, trocar a senha local |
-| `GET /config` | público: se há AD e cofre |
+| `GET /config` | público: se há AD e cofre, se é sem login e se falta a primeira conta |
+| `POST /primeiro-acesso`, `/sessao/aberta` | criar a primeira conta; abrir sessão no modo `none` |
 | `/canais`, `/categorias`; `GET /canais/{id}/informacoes` | listar (só o visível), administrar, ler um canal |
 | `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler |
 | `…/{id}/revisoes`, `/diff`, `/restaurar`, `/arquivado`, `/canal` | editar, histórico, comparar, restaurar, arquivar, mover |
@@ -193,6 +208,8 @@ Detalhes e códigos de erro: [especificação](docs/especificacao-fase-1.md).
 
 ## 7. Segurança e limites
 
+- **HTTP em `localhost`:** o navegador não separa cookie por porta. Outro servidor web deste computador, aberto em `localhost`, recebe o cookie da sessão. Se isso importa, use `LASTRO_HOST=lastro.localhost` ou `LASTRO_TLS=sim`.
+- **Proxy ou túnel na frente:** as recusas de `none` e de HTTP olham o `.env`. Quem publicar um Lastro "de loopback" por proxy, túnel ou outro arquivo do Compose o expõe sem código de instalação e, em `none`, sem senha.
 - **AD não testado de verdade.** A ligação com o AD foi conferida só contra um servidor simulado.
 - **Quem invade a API lê o cofre.** É um risco aceito do desenho.
 - **Chave do cofre:** sem `segredos/chave_unseal` os dados são perdidos; guarde uma cópia fora da máquina. A chave de recuperação não a substitui, mas permite gerar um token root novo (`infra/iniciar-cofre.sh` faz isso quando falta uma credencial).
@@ -213,6 +230,7 @@ testes/banco.sh    # regras do banco, em Postgres descartável
 testes/cofre.sh    # auditoria e reabertura do cofre
 testes/copia.sh    # cópia, desastre e restauração (pede rclone e a imagem construída)
 testes/api.sh      # API e cliente do cofre, com Postgres e OpenBao descartáveis
+testes/identidade.sh # do zero por infra/instalar.sh, sem login, recusas de subida (pede npm ci em web/)
 cd web && npm ci && npm run build && npm test && cd ..   # npm test pede Node 24
 docker compose build && testes/telas.sh   # telas no navegador, em instalação descartável
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test

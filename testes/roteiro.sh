@@ -5,6 +5,7 @@ set -euo pipefail
 : "${SENHA:?defina SENHA}"
 export LOGIN=${LOGIN:-local} SENHA
 URL=${URL:-https://lastro.localhost}
+CANAL=${CANAL:-1} # onde os documentos de teste são criados
 jar=$(mktemp)
 trap 'rm -f "$jar"' EXIT
 csrf=
@@ -27,10 +28,10 @@ pedir 200 POST /sessao/local "$(python3 -c 'import json,os; print(json.dumps({"l
 csrf=$(campo csrf)
 pedir 200 GET /sessao
 token=$csrf; csrf=
-pedir 403 POST /documentos '{"tipo":"doc","titulo":"t","conteudo":"c"}'
+pedir 403 POST /documentos '{"canal_id":'"$CANAL"',"tipo":"doc","titulo":"t","conteudo":"c"}'
 csrf=$token
 
-pedir 201 POST /documentos '{"tipo":"runbook","titulo":"Roteiro de teste","conteudo":"porta 80\n[[Rede]]\n"}'
+pedir 201 POST /documentos '{"canal_id":'"$CANAL"',"tipo":"runbook","titulo":"Roteiro de teste","conteudo":"porta 80\n[[Rede]]\n"}'
 id=$(campo id)
 pedir 201 POST /documentos/$id/revisoes '{"base_numero":1,"titulo":"Roteiro de teste","conteudo":"porta 443\n[[Rede]]\n"}'
 pedir 409 POST /documentos/$id/revisoes '{"base_numero":1,"titulo":"Roteiro de teste","conteudo":"outra"}'
@@ -50,7 +51,7 @@ pedir 404 GET /nao-existe
 if [[ ${COFRE:-0} == 1 ]]; then
   valor="Roteiro-$RANDOM-$RANDOM:x=1"
   # Escrita antes do cadastro: o filtro não barra, e o cadastro tem de apontá-la.
-  pedir 201 POST /documentos "{\"tipo\":\"doc\",\"titulo\":\"Anterior\",\"conteudo\":\"era $valor\"}"
+  pedir 201 POST /documentos "{\"canal_id\":$CANAL,\"tipo\":\"doc\",\"titulo\":\"Anterior\",\"conteudo\":\"era $valor\"}"
   anterior=$(campo id)
   pedir 201 POST /segredos "{\"rotulo\":\"teste\",\"tipo\":\"senha\",\"grupo_leitura\":\"ti\",\"valor\":\"$valor\"}"
   s=$(campo id)
@@ -61,7 +62,7 @@ if [[ ${COFRE:-0} == 1 ]]; then
   pedir 204 POST /sessao/confirmar "$(python3 -c 'import json,os; print(json.dumps({"senha":os.environ["SENHA"]}))')"
   pedir 200 POST /segredos/$s/revelar
   [[ $(campo valor) == "$valor" ]]
-  pedir 422 POST /documentos "{\"tipo\":\"doc\",\"titulo\":\"t\",\"conteudo\":\"use $valor\"}"
+  pedir 422 POST /documentos "{\"canal_id\":$CANAL,\"tipo\":\"doc\",\"titulo\":\"t\",\"conteudo\":\"use $valor\"}"
   pedir 200 PUT /segredos/$s/valor '{"valor":"Trocada-12345-abc"}'
   pedir 200 POST /segredos/$s/revelar
   [[ $(campo valor) == Trocada-12345-abc ]]

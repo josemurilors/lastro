@@ -15,7 +15,7 @@ import { Lentos, Link, Situacao, useDados } from './comum'
 import { App } from './contexto'
 import { Comparar, Historico, Ler } from './documento'
 import { Editor, rascunhoDe } from './editor'
-import { Entrar } from './entrar'
+import { CriarConta, Entrar } from './entrar'
 import { Lateral, TrocaRapida } from './lateral'
 import { Referencias } from './markdown'
 import { Novidades } from './novidades'
@@ -27,7 +27,7 @@ import { limpar, pendente, rascunhos } from './rascunhos'
 import { guardar, ir, useRota } from './rota'
 import { Segredos } from './segredos'
 
-type Config = { ad: boolean; cofre: boolean }
+type Config = { ad: boolean; cofre: boolean; aberto: boolean; primeiro_acesso: boolean; codigo: boolean }
 
 function Raiz() {
   const [eu, setEu] = useState<Eu | null>()
@@ -55,6 +55,14 @@ function Raiz() {
   }
   useEffect(conferir, [])
 
+  // `AUTH_MODE=none`: sem sessão, abre uma sem pedir senha.
+  const abrir = () =>
+    api<Eu>('POST', '/sessao/aberta').then(entrou, (e: ErroApi) => (e.status === 401 ? undefined : setFalha(e)))
+  const semSessao = eu === null && !!config.dados?.aberto && !config.dados.primeiro_acesso
+  useEffect(() => {
+    if (semSessao) void abrir()
+  }, [semSessao])
+
   if (!config.dados || eu === undefined)
     return (
       <main className="entrar">
@@ -64,7 +72,12 @@ function Raiz() {
   if (eu === null)
     return (
       <main className="entrar">
-        <Entrar ad={config.dados.ad} entrou={entrou} />
+        {falha && <Situacao dados={undefined} erro={falha} repetir={conferir} />}
+        {config.dados.primeiro_acesso ? (
+          <CriarConta codigo={config.dados.codigo} entrou={entrou} />
+        ) : (
+          <Entrar ad={config.dados.ad} entrou={entrou} />
+        )}
       </main>
     )
   const sair = async () => {
@@ -80,22 +93,23 @@ function Raiz() {
       eu={eu}
       cofre={config.dados.cofre}
       ad={config.dados.ad}
+      aberto={config.dados.aberto}
       versao={versao}
       atualizar={() => setVersao((v) => v + 1)}
       sair={() => void sair()}
     >
-      {vencida && <Vencida ad={config.dados.ad} entrou={entrou} />}
+      {vencida && <Vencida ad={config.dados.ad} continuar={config.dados.aberto ? () => void abrir() : undefined} entrou={entrou} />}
     </Sessao>
   )
 }
 /** A entrada por cima de tudo: nada é desmontado, então o texto digitado continua lá. */
-function Vencida({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }) {
+function Vencida({ ad, continuar, entrou }: { ad: boolean; continuar?: () => void; entrou: (eu: Eu) => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => ref.current?.showModal(), [])
   return (
     <dialog ref={ref} aria-label="Sessão vencida" onClose={() => ref.current?.showModal()} onCancel={(e) => e.preventDefault()}>
       <p role="alert">A sessão venceu. Entre de novo para continuar de onde parou.</p>
-      <Entrar ad={ad} entrou={entrou} />
+      {continuar ? <button type="button" className="principal" onClick={continuar}>Continuar</button> : <Entrar ad={ad} entrou={entrou} />}
       <Lentos />
     </dialog>
   )
@@ -103,10 +117,11 @@ function Vencida({ ad, entrou }: { ad: boolean; entrou: (eu: Eu) => void }) {
 
 
 /** Contexto da sessão: canais visíveis, documentos para `[[ligações]]` e rótulos de segredos. */
-function Sessao({ eu, cofre, ad, versao, atualizar, sair, children }: {
+function Sessao({ eu, cofre, ad, aberto, versao, atualizar, sair, children }: {
   eu: Eu
   cofre: boolean
   ad: boolean
+  aberto: boolean
   versao: number
   atualizar: () => void
   sair: () => void
@@ -135,14 +150,14 @@ function Sessao({ eu, cofre, ad, versao, atualizar, sair, children }: {
   return (
     <App value={{ eu, cofre, ad, versao, atualizar, categorias: ultimo.categorias }}>
       <Referencias value={ultimo}>
-        <Casca sair={sair} />
+        <Casca sair={sair} aberto={aberto} />
         {children}
       </Referencias>
     </App>
   )
 }
 
-function Casca({ sair }: { sair: () => void }) {
+function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: boolean }) {
   const { categorias, eu } = useContext(App)
   const { partes, busca, caminho } = useRota()
   const [menu, setMenu] = useState(false)
@@ -264,6 +279,7 @@ function Casca({ sair }: { sair: () => void }) {
       </div>
       <Lateral espaco={espaco} trocarEspaco={trocarEspaco} canalAtual={canalAtual} caminho={caminho} sair={sair} foi={() => setMenu(false)} administrar={setAdministrar} />
       <main className="centro" ref={centro}>
+        {semLogin && <p className="faixa">Aberto neste computador, sem login.</p>}
         <AvisosDaConta />
         {tela ? (
           <div className="folha"><div className="pagina">{tela}</div></div>

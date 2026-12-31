@@ -9,7 +9,11 @@ use std::{
 use lastro_vault::Cofre;
 use sqlx::PgPool;
 
-use crate::{ldap::Diretorio, sessao::Sessao};
+use crate::{
+    identidade::{Endereco, Modo},
+    ldap::Diretorio,
+    sessao::Sessao,
+};
 
 /// Conta local única. `hash` é uma string PHC Argon2id.
 pub struct ContaLocal {
@@ -27,6 +31,10 @@ pub struct Config {
     pub chave_hmac: Vec<u8>,
     pub grupo_acesso: String,
     pub grupo_admin: String,
+    pub modo: Modo,
+    pub endereco: Endereco,
+    /// Código de instalação, pedido no primeiro acesso fora de loopback.
+    pub codigo: Option<String>,
 }
 
 pub struct Estado {

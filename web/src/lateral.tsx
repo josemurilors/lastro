@@ -52,7 +52,7 @@ export function Lateral({ espaco, trocarEspaco, canalAtual, caminho, sair, foi, 
         <div className="espacos" role="group" aria-label="Espaço">
           {(['humano', 'ia'] as const).map((e) => (
             <button key={e} type="button" aria-pressed={espaco === e} onClick={() => trocarEspaco(e)}>
-              {e === 'ia' ? 'IA' : 'Humano'}
+              {e === 'ia' ? 'IA' : 'Humanos'}
             </button>
           ))}
         </div>

@@ -4,14 +4,11 @@
 	skip_install_trust
 }
 
-{$LASTRO_HOST:lastro.localhost} {
-	tls internal
-
+(lastro) {
 	header {
 		Content-Security-Policy "default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
-		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
 
@@ -21,7 +18,19 @@
 	reverse_proxy api:8080
 }
 
-# Fase 3: terminal em subdomínio próprio.
-# terminal.{$LASTRO_HOST:lastro.localhost} {
-# 	tls internal
-# }
+# LASTRO_TLS escolhe um dos dois. A API confere que HTTP só vale em loopback (identidade.rs).
+(endereco-sim) {
+	{$LASTRO_HOST:lastro.localhost} {
+		tls internal
+		header Strict-Transport-Security "max-age=31536000"
+		import lastro
+	}
+}
+
+(endereco-nao) {
+	http://{$LASTRO_HOST:lastro.localhost} {
+		import lastro
+	}
+}
+
+import endereco-{$LASTRO_TLS:sim}

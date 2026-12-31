@@ -190,7 +190,16 @@ fn toda_acao_tem_frase() {
                     continue;
                 };
                 let arquivo = [
-                    "json", "sh", "html", "txt", "snap", "dump", "md", "env", "lock",
+                    "json",
+                    "sh",
+                    "html",
+                    "txt",
+                    "snap",
+                    "dump",
+                    "md",
+                    "env",
+                    "lock",
+                    "localhost", // LASTRO_HOST padrão
                 ];
                 if palavra(a) && palavra(b) && !arquivo.contains(&b) {
                     acoes.insert(trecho.to_string());

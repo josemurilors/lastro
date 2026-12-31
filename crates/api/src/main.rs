@@ -10,6 +10,7 @@ mod documentos;
 mod erro;
 mod estado;
 mod fila;
+mod identidade;
 mod ldap;
 mod pacote;
 mod permissoes;
@@ -46,6 +47,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::{
     erro::Erro,
     estado::{Config, ContaLocal, Estado},
+    identidade::{Endereco, Modo},
     ldap::{ActiveDirectory, Diretorio},
 };
 
@@ -69,7 +71,9 @@ macro_rules! rotas {
 }
 
 rotas! {
-    "/config" => get consultas::config;
+    "/config" => get identidade::config;
+    "/primeiro-acesso" => post identidade::primeiro_acesso;
+    "/sessao/aberta" => post identidade::abrir_sem_senha;
     "/sessao" => post sessao::entrar, get sessao::quem_sou, delete sessao::sair;
     "/sessao/local" => post sessao::entrar_local;
     "/sessao/confirmar" => post sessao::confirmar;
@@ -80,7 +84,7 @@ rotas! {
     "/auditoria/sistema" => get registros::consultar;
     "/auditoria/integridade" => get registros::consultar;
     "/auditoria/csv" => post registros::baixar;
-    "/usuarios" => get consultas::usuarios;
+    "/usuarios" => get identidade::usuarios;
     "/avisos" => get avisos::listar;
     "/ad/grupos/{id}" => get avisos::grupo_do_ad;
     "/contas" => post permissoes::criar_conta;
@@ -198,7 +202,29 @@ fn configurar() -> Result<Config, Falha> {
     }
     let grupo_acesso = variavel("LDAP_GRUPO_ACESSO");
     let url = variavel("LDAP_URL");
-    let diretorio: Option<Arc<dyn Diretorio>> = if url.is_empty() {
+    let (modo, aviso) = Modo::ler(&variavel("AUTH_MODE"), !url.is_empty())?;
+    if let Some(aviso) = aviso {
+        eprintln!("aviso: {aviso}");
+    }
+    if modo.usa_ad() && url.is_empty() {
+        return Err(
+            "AUTH_MODE com AD exige LDAP_URL, LDAP_BASE, LDAP_CONTA_DN, \
+                    LDAP_GRUPO_ACESSO e senha_ldap"
+                .into(),
+        );
+    }
+    let host = variavel("LASTRO_HOST");
+    let endereco = Endereco::ler(
+        &variavel("ENDERECO_BIND"),
+        if host.is_empty() {
+            "lastro.localhost"
+        } else {
+            &host
+        },
+        &variavel("LASTRO_TLS"),
+        modo,
+    )?;
+    let diretorio: Option<Arc<dyn Diretorio>> = if !modo.usa_ad() {
         None
     } else {
         let (base, conta, senha) = (
@@ -220,26 +246,42 @@ fn configurar() -> Result<Config, Falha> {
         )?))
     };
     let local = conta_local(&segredo("conta_local"))?;
-    if local.is_none() && diretorio.is_none() {
-        eprintln!("aviso: sem conta local e sem LDAP, ninguém consegue entrar");
-    }
-    let endereco = std::env::var("BAO_ADDR").unwrap_or_else(|_| "http://openbao:8200".into());
+    // Fora de loopback, o primeiro da rede a abrir a página não vira dono.
+    let codigo = if endereco.loopback {
+        None
+    } else {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes)?;
+        Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    };
+    let bao = std::env::var("BAO_ADDR").unwrap_or_else(|_| "http://openbao:8200".into());
     let pasta = PathBuf::from(std::env::var("SEGREDOS").unwrap_or_else(|_| "/run/secrets".into()));
     Ok(Config {
         pool: PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(5))
             .connect_lazy_with(banco("lastro_app", "senha_app")?),
-        cofre: Cofre::novo(endereco, pasta.join("role_id"), pasta.join("secret_id")),
+        cofre: Cofre::novo(bao, pasta.join("role_id"), pasta.join("secret_id")),
         diretorio,
         local,
         chave_hmac,
         grupo_acesso,
         grupo_admin: variavel("LDAP_GRUPO_ADMIN"),
+        modo,
+        endereco,
+        codigo,
     })
 }
 
 async fn servir() -> Result<(), Falha> {
     let estado = Arc::new(Estado::novo(configurar()?));
+    if let Some(codigo) = &estado.cfg.codigo
+        && identidade::primeiro_acesso_aberto(&estado)
+            .await
+            // Na dúvida imprime: um código sem uso não abre nada.
+            .unwrap_or(true)
+    {
+        eprintln!("código de instalação (vale para criar a primeira conta): {codigo}");
+    }
     if estado.cfg.diretorio.is_some() {
         permissoes::preparar_administradores(&estado).await?;
         let estado = estado.clone();

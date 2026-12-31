@@ -12,7 +12,7 @@ pub const ADMINISTRADORES: &str = "SELECT count(DISTINCT u.id) FROM usuarios u
     JOIN senhas_contas s ON s.usuario_id = u.id AND s.vence_em IS NULL
     WHERE u.tipo = 'local' AND NOT u.emergencia AND u.ativo";
 
-/// Grupos do Humano e canais com lista própria sem ninguém ativo que gerencie.
+/// Grupos do espaço Humanos e canais com lista própria sem ninguém ativo que gerencie.
 const SEM_GERENTE: &str = "WITH p AS (SELECT id FROM usuarios WHERE ativo AND NOT emergencia)
     , com_grupo AS MATERIALIZED (
       SELECT DISTINCT categoria_id FROM grupos_dos(ARRAY(SELECT id FROM p)) WHERE nivel = 3),

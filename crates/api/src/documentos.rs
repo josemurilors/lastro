@@ -168,7 +168,7 @@ struct Grupo {
     nome: String,
 }
 
-/// No espaço IA, os Administradores; no Humano, o que a pessoa escolher, sem padrão.
+/// No espaço IA, os Administradores; no espaço Humanos, o que a pessoa escolher, sem padrão.
 async fn grupo_dos_segredos(
     estado: &Estado,
     eu: &Autenticado,

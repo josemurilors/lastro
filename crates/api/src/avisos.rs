@@ -57,7 +57,7 @@ pub async fn grupo_do_ad(
         return Err(Erro::Proibido);
     }
     let Some(diretorio) = &estado.cfg.diretorio else {
-        return Err(Erro::Invalido("não há AD configurado"));
+        return Err(Erro::NaoEncontrado);
     };
     let grupo = diretorio
         .grupo(&nome)

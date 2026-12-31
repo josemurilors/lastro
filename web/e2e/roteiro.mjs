@@ -971,7 +971,7 @@ async function espacos(p) {
   await p.goto('/')
   await entrar(p)
   await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
-  await marcado('Humano')
+  await marcado('Humanos')
 
   await botaoEspaco('IA').click()
   await visivel(p.getByRole('heading', { name: 'O espaço IA está vazio' }))
@@ -999,13 +999,13 @@ async function espacos(p) {
   await capturar(p, 'ia-canal')
 
   // Cada espaço lembra o seu canal; endereço direto abre no espaço dele.
-  await botaoEspaco('Humano').click()
+  await botaoEspaco('Humanos').click()
   await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
   await irAoCanal(p, 'avisos')
   await botaoEspaco('IA').click()
   await visivel(p.getByRole('heading', { level: 1, name: 'notas' }))
   const endereco = new URL(p.url()).pathname
-  await botaoEspaco('Humano').click()
+  await botaoEspaco('Humanos').click()
   await visivel(p.getByRole('heading', { level: 1, name: 'avisos' }))
   await p.goto(endereco)
   await visivel(p.getByRole('heading', { level: 1, name: 'notas' }))
@@ -1042,7 +1042,7 @@ async function espacos(p) {
   await botao(p.getByRole('dialog', { name: 'Mover informação' }), 'Cancelar').click()
   await mover(p, titulo, 'avisos', true)
   await nota.waitFor({ state: 'detached' })
-  await botaoEspaco('Humano').click()
+  await botaoEspaco('Humanos').click()
   await irAoCanal(p, 'avisos')
   await visivel(nota)
   assert.equal(await nota.getByText('não revisado').count(), 0)
@@ -1091,7 +1091,7 @@ async function espacos(p) {
   await p.keyboard.press('Shift+Tab')
   await p.keyboard.press('Space')
   await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
-  await marcado('Humano')
+  await marcado('Humanos')
   await p.setViewportSize({ width: 390, height: 844 })
   await botao(p, 'Menu').click()
   await botaoEspaco('IA').click()
@@ -1119,10 +1119,65 @@ async function espacos(p) {
   passo('quem não é administrador vê a lateral sem os botões')
 }
 
+/** Instalação nova por testes/identidade.sh: primeiro acesso em http://localhost. */
+async function novo(p) {
+  await p.goto('/')
+  await visivel(p.getByRole('heading', { name: 'Criar sua conta' }))
+  await capturar(p, 'primeiro-acesso')
+  await campo(p, 'Nome').fill('Dona da Casa')
+  await campo(p, 'Usuário').fill(LOGIN)
+  await p.getByLabel('Senha', { exact: true }).fill(SENHA)
+  await botao(p, 'Criar conta e entrar').click()
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await campo(p, 'Escrever em #geral').fill('A primeira página, escrita sem certificado')
+  await campo(p, 'Escrever em #geral').press('Enter')
+  await visivel(p.getByRole('article').filter({ hasText: 'A primeira página' }))
+  const [cookie] = await p.context().cookies()
+  assert.deepEqual([cookie.name, cookie.secure, cookie.httpOnly, cookie.sameSite], ['sessao', false, true, 'Strict'])
+  assert.equal(await p.getByText('sem login').count(), 0)
+  // Sem AD, nenhuma tela fala dele.
+  for (const rota of ['/', '/pessoas', '/registros']) {
+    await p.goto(rota)
+    await p.locator('h1').first().waitFor()
+    await p.waitForLoadState('networkidle')
+    assert.doesNotMatch(await p.locator('body').innerText(), /\bAD\b|LDAP|[Dd]om[ií]nio|[Gg]rupos? d[ea] rede/, rota)
+  }
+  passo('do zero em http://localhost: criar a conta e escrever a primeira página')
+}
+
+/** `AUTH_MODE=none`: entra sem senha, e mostrar segredo continua pedindo. */
+async function aberto(p) {
+  await p.goto('/')
+  await visivel(p.getByRole('heading', { level: 1, name: 'geral' }))
+  await visivel(p.getByText('Aberto neste computador, sem login.'))
+  await capturar(p, 'sem-login')
+  await lateral(p).getByRole('link', { name: 'Segredos' }).click()
+  await campo(p, 'Rótulo').fill('Roteador de casa')
+  await p.getByRole('combobox', { name: 'Equipe que pode mostrar' }).selectOption('nova')
+  await campo(p, 'Nome da equipe nova').fill('Casa')
+  await p.getByLabel('Valor', { exact: true }).fill(SEGREDO)
+  await botao(p, 'Guardar no cofre').click()
+  const linha = p.getByRole('row').filter({ hasText: 'Roteador de casa' })
+  const confirmar = p.getByRole('dialog', { name: 'Confirme sua senha' })
+  await confirmar.or(linha).first().waitFor()
+  if (await confirmar.count()) await confirmarSenha(p)
+  await linha.waitFor()
+  // Sessão nova, ainda sem confirmação: a senha da conta é pedida antes de mostrar.
+  const outra = await sessao()
+  await outra.goto('/segredos')
+  await botao(outra, 'Mostrar Roteador de casa').click()
+  await visivel(outra.getByRole('dialog', { name: 'Confirme sua senha' }))
+  assert.equal(await outra.getByText(SEGREDO).count(), 0)
+  await confirmarSenha(outra)
+  await visivel(outra.getByText(SEGREDO))
+  await outra.context().close()
+  passo('sem login: entra direto, com a faixa; mostrar senha pede a senha da conta')
+}
+
 const modo = process.argv[2]
 const pagina = await sessao()
 try {
-  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado }[modo](pagina)
+  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado, novo, aberto }[modo](pagina)
 } catch (e) {
   problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
   await pagina.screenshot({ path: `${CAPTURAS}/falha.png` })

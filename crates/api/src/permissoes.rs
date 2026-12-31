@@ -187,15 +187,30 @@ pub async fn equipe_por_nome(estado: &Estado, m: &mut Mudanca, nome: &str) -> Re
         Some(d) => d.grupo(nome).await.ok().flatten(),
         None => None,
     };
-    sqlx::query(
-        "INSERT INTO equipe_ad (equipe_id, nome, guid, local) VALUES ($1, $2, $3::uuid, $4)",
-    )
-    .bind(id)
-    .bind(nome)
-    .bind(grupo.as_ref().map(|g| &g.guid))
-    .bind(grupo.as_ref().map(|g| &g.local))
-    .execute(&mut *m.tx)
-    .await?;
+    if estado.cfg.diretorio.is_some() {
+        sqlx::query(
+            "INSERT INTO equipe_ad (equipe_id, nome, guid, local) VALUES ($1, $2, $3::uuid, $4)",
+        )
+        .bind(id)
+        .bind(nome)
+        .bind(grupo.as_ref().map(|g| &g.guid))
+        .bind(grupo.as_ref().map(|g| &g.local))
+        .execute(&mut *m.tx)
+        .await?;
+    }
+    // Sem AD não há vínculo que traga gente: quem cria entra e responde pela equipe, senão não
+    // guardaria a senha na equipe que acabou de nomear. Com AD, os membros são os do grupo.
+    if estado.cfg.diretorio.is_none() && !m.ator.emergencia {
+        for tabela in ["equipe_membros", "equipe_responsaveis"] {
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO {tabela} (equipe_id, usuario_id) VALUES ($1, $2)"
+            )))
+            .bind(id)
+            .bind(m.ator.usuario)
+            .execute(&mut *m.tx)
+            .await?;
+        }
+    }
     crate::fila::auditar(
         &mut m.tx,
         m.ator.usuario,
@@ -805,7 +820,7 @@ pub async fn alterar_equipe(
     for nome in e.grupos_ad.iter().flatten() {
         nome_valido(nome)?;
         let Some(d) = &estado.cfg.diretorio else {
-            return Err(Erro::Invalido("não há AD configurado"));
+            return Err(Erro::Invalido("vínculo indisponível nesta instalação"));
         };
         let achado = d
             .grupo(nome)

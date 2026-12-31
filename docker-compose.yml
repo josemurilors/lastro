@@ -7,7 +7,7 @@ x-endurecido: &endurecido
 
 x-api: &api
   <<: *endurecido
-  image: lastro:0.1.0
+  image: ${LASTRO_IMAGEM:-lastro:0.1.0}
   init: true
 
 services:
@@ -22,6 +22,7 @@ services:
     environment:
       LASTRO_HOST: ${LASTRO_HOST:-lastro.localhost}
       REDES_PERMITIDAS: ${REDES_PERMITIDAS:-private_ranges}
+      LASTRO_TLS: ${LASTRO_TLS:-sim}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_dados:/data
@@ -37,6 +38,11 @@ services:
     restart: unless-stopped
     secrets: [senha_app, chave_hmac, role_id, secret_id, conta_local, senha_ldap, ldap_ca]
     environment:
+      AUTH_MODE: ${AUTH_MODE:-}
+      # As mesmas do Caddy e das portas: a API recusa `none` e HTTP fora de loopback.
+      ENDERECO_BIND: ${ENDERECO_BIND:-127.0.0.1}
+      LASTRO_HOST: ${LASTRO_HOST:-lastro.localhost}
+      LASTRO_TLS: ${LASTRO_TLS:-sim}
       LDAP_URL: ${LDAP_URL:-}
       LDAP_BASE: ${LDAP_BASE:-}
       LDAP_CONTA_DN: ${LDAP_CONTA_DN:-}

@@ -178,7 +178,7 @@ async fn exportar(
     .bind(grupo)
     .fetch_optional(pool)
     .await?
-    .ok_or("grupo não encontrado no espaço Humano")?;
+    .ok_or("grupo não encontrado no espaço Humanos")?;
     let todos: Vec<(i64, String, bool)> = sqlx::query_as(
         "SELECT id, nome, quem_ve(NULL, id) IS NOT NULL FROM canais
          WHERE categoria_id = $1 AND arquivado_em IS NULL ORDER BY ordem, lower(nome)",
