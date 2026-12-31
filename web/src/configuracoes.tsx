@@ -1,6 +1,6 @@
 /** Configurações: o que as IAs podem, tokens e sessões abertas. */
 import { useContext, useState } from 'react'
-import { api } from './api'
+import { api, ErroApi } from './api'
 import { Aviso, Campo, Dialogo, Envio, Falha, Link, obrigatorio, quando, type Regra, Situacao, useCampos, useDados } from './comum'
 import { App } from './contexto'
 import { Marcar, Salvar, useGravar } from './gravar'
@@ -14,6 +14,7 @@ export function Configuracoes() {
   return (
     <>
       <h1>Configurações</h1>
+      <ExportarTudo />
       <nav className="abas" aria-label="Configurações">
         {abas.map(([v, t]) => (
           <Link key={v} para={`/configuracoes/${v}`} aria-current={aba === v ? 'page' : undefined}>{t}</Link>
@@ -21,6 +22,41 @@ export function Configuracoes() {
       </nav>
       {aba === 'ia' && agentes ? <Ia /> : aba === 'sessoes' ? <Sessoes /> : <Tokens />}
     </>
+  )
+}
+
+/** Baixa o ZIP da sessão e mostra a falha na própria tela. */
+function ExportarTudo() {
+  const [erro, setErro] = useState<unknown>()
+  const [baixando, setBaixando] = useState(false)
+
+  async function baixar() {
+    setErro(undefined)
+    setBaixando(true)
+    try {
+      const resposta = await fetch('/api/exportar')
+      if (!resposta.ok) {
+        const dados = await resposta.json().catch(() => ({}))
+        throw new ErroApi(resposta.status, dados)
+      }
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(await resposta.blob())
+      a.download = 'lastro.zip'
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    } catch (e) {
+      setErro(e)
+    } finally {
+      setBaixando(false)
+    }
+  }
+
+  return (
+    <p>
+      <Envio type="button" ocupado={baixando} fazendo="Exportando…" onClick={() => void baixar()}>Exportar tudo</Envio>
+      <span className="discreto"> Páginas puladas são listadas em avisos.txt.</span>
+      {!!erro && <Falha erro={erro} />}
+    </p>
   )
 }
 

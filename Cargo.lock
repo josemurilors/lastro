@@ -1093,6 +1093,8 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "crc32fast",
+ "futures-util",
  "getrandom 0.4.4",
  "image",
  "lastro-core",
@@ -1120,6 +1122,7 @@ dependencies = [
  "percent-encoding",
  "proptest",
  "serde",
+ "serde_json",
  "sha2",
  "similar",
  "unicode-normalization",

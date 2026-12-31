@@ -1023,3 +1023,115 @@ async fn falha_ao_revogar_no_ad_impede_atualizar_e_nao_para_as_outras_contas() {
     crate::sincronia::sincronizar(&a.estado).await.unwrap();
     assert_eq!(t.status("GET", "/documentos", Value::Null).await, 401);
 }
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn exportar_respeita_pessoa_escopos_e_canais() {
+    let a = ambiente().await;
+    let local = confirmado(&a).await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let beto = Cliente::ad(&a, "beto").await;
+    assert_eq!(beto.confirmar("senha-beto").await, 204);
+    let grupo = criar(
+        &local,
+        "/categorias",
+        json!({ "nome": "Exportação", "grupo_leitura": null }),
+    )
+    .await;
+    let restrito = criar(
+        &local,
+        "/canais",
+        json!({
+            "categoria_id": grupo, "nome": "Canal Marcador Oculto", "grupo_leitura": "rede"
+        }),
+    )
+    .await;
+    let (_, ia) = espaco_ia(&local, "Canal Marcador IA").await;
+    for (canal, titulo, texto, quem) in [
+        (
+            restrito,
+            "Título Marcador Oculto",
+            "Corpo Marcador Oculto",
+            &ana,
+        ),
+        (ia, "Guia IA", "Corpo Marcador IA", &local),
+        (
+            1,
+            "Guia aberto",
+            "Corpo Marcador Aberto\nSenha: ||Segredo-Exportacao-42||",
+            &ana,
+        ),
+    ] {
+        let corpo = json!({ "canal_id": canal, "tipo": "doc", "titulo": titulo,
+            "conteudo": texto, "grupo_segredo": "rede" });
+        assert_eq!(quem.status("POST", "/documentos", corpo).await, 201);
+    }
+    for (canal, titulo) in [
+        (1, "Senha: ver no cofre"),
+        (restrito, "Palavra-chave: contrato"),
+    ] {
+        assert_eq!(
+            ana.status("POST", "/documentos", pagina(canal, titulo))
+                .await,
+            201
+        );
+    }
+    let (id_token, le) = token(&a, &beto, programa(&["humanos:ler", "ia:ler"])).await;
+    let (_, incompleto) = token(&a, &beto, programa(&["humanos:ler"])).await;
+    let (_, agente) = token(&a, &local, json!({ "nome": "Agente teste", "quem": "ia" })).await;
+    assert_eq!(
+        incompleto.status("GET", "/exportar", Value::Null).await,
+        403
+    );
+    assert_eq!(agente.status("GET", "/exportar", Value::Null).await, 403);
+
+    for (cabecalho, credencial, completo) in [
+        (header::COOKIE, beto.cookie.as_ref().unwrap().clone(), false),
+        (header::AUTHORIZATION, format!("Bearer {}", le.token), false),
+        (header::COOKIE, local.cookie.as_ref().unwrap().clone(), true),
+    ] {
+        let pedido = Request::get("/api/exportar")
+            .header(cabecalho, credencial)
+            .body(Body::empty())
+            .unwrap();
+        let resposta = a.app.clone().oneshot(pedido).await.unwrap();
+        assert_eq!(resposta.status(), 200);
+        assert_eq!(resposta.headers()[header::CONTENT_TYPE], "application/zip");
+        let dados = axum::body::to_bytes(resposta.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        assert!(dados.starts_with(b"PK\x03\x04"));
+        // O ZIP é sem compressão, então nomes e corpos podem ser procurados diretamente.
+        let texto = String::from_utf8_lossy(&dados).to_lowercase();
+        assert!(texto.contains("corpo marcador aberto"));
+        assert!(texto.contains("avisos.txt"));
+        assert!(texto.contains("pulada (linha com cara de senha em claro)"));
+        assert!(!texto.contains("senha: ver no cofre"));
+        assert_eq!(
+            texto
+                .matches("pulada (linha com cara de senha em claro)")
+                .count(),
+            if completo { 2 } else { 1 }
+        );
+        assert!(!texto.contains("segredo-exportacao-42"));
+        assert!(!texto.contains("{{secret:"));
+        for isca in [
+            "canal marcador oculto",
+            "corpo marcador oculto",
+            "titulo-marcador-oculto",
+            "canal-marcador-oculto",
+            "corpo marcador ia",
+        ] {
+            assert_eq!(texto.contains(isca), completo, "{isca}");
+        }
+    }
+    let chefe = Cliente::ad(&a, "chefe").await;
+    let eventos = chefe.get("/auditoria?acao=pacote.exportou_tudo").await;
+    assert!(
+        eventos["itens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["detalhes"]["token_id"] == id_token)
+    );
+}

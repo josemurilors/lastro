@@ -99,6 +99,11 @@ const FRASES: &[(&str, &str, &str)] = &[
     ("pacote.importado", "pacotes", "importou o pacote do grupo"),
     ("pacote.exportado", "pacotes", "exportou o pacote do grupo"),
     (
+        "pacote.exportou_tudo",
+        "pacotes",
+        "exportou tudo que podia ler",
+    ),
+    (
         "texto.barrado",
         "barrados",
         "teve um texto barrado por conter senha ou chave",
@@ -205,7 +210,7 @@ async fn eventos(estado: &Estado, v: &Visao, f: &Filtro, limite: i64) -> Result<
                       AND g.apagada_em IS NOT NULL AND ($6 OR veria_o_apagado($11, g.id)))
                -- O evento traz contagens: só para quem vê o grupo inteiro.
                -- Pelo id do grupo, nunca pelo nome; evento sem id fica para a emergência.
-               WHEN 'pacote' THEN $6 OR EXISTS (SELECT FROM categorias g
+               WHEN 'pacote' THEN a.acao = 'pacote.exportou_tudo' OR $6 OR EXISTS (SELECT FROM categorias g
                  WHERE g.id = (a.detalhes ->> 'grupo_id')::bigint AND g.id = ANY($5) AND NOT EXISTS (
                    SELECT FROM canais c WHERE c.categoria_id = g.id AND c.id <> ALL($4)))
                WHEN 'usuario' THEN true

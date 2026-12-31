@@ -26,6 +26,9 @@ use crate::{
     sessao::{self, Autenticado},
 };
 
+#[path = "pacote_tudo.rs"]
+pub(crate) mod tudo;
+
 const FORMATO: &str = "lastro-pacote/2";
 const FORMATO_ANTIGO: &str = "lastro-pacote/1";
 const TAMANHO: u64 = 256 * 1024;
@@ -65,6 +68,10 @@ pub async fn executar(cfg: Config, args: &[&str]) -> Result<(), Falha> {
         ["exportar", grupo, pasta, "--com-restritos"] => {
             exportar(&estado, grupo, Path::new(pasta), true).await
         }
+        ["exportar-tudo", pasta] => tudo::exportar(&estado, Path::new(pasta)).await,
+        ["importar-tudo", pasta, "--aplicar", "--quem-ve", quem] => {
+            tudo::importar(&estado, Path::new(pasta), quem).await
+        }
         ["importar", pasta, opcoes @ ..] => {
             let (mut aplicar, mut quem_ve, mut resto) = (false, None, opcoes);
             let (mut espaco, mut pular) = ("humano", false);
@@ -93,7 +100,7 @@ pub async fn executar(cfg: Config, args: &[&str]) -> Result<(), Falha> {
             let pasta = Path::new(pasta);
             importar(&estado, pasta, aplicar, quem_ve, espaco, pular).await
         }
-        _ => Err("uso: lastro pacote exportar <grupo> <pasta> | importar <pasta>".into()),
+        _ => Err("uso: lastro pacote exportar <grupo> <pasta> | importar <pasta> | exportar-tudo <pasta> | importar-tudo <pasta>".into()),
     }
 }
 
@@ -120,16 +127,15 @@ async fn rotulos(estado: &Estado) -> Result<HashMap<String, String>, Falha> {
     Ok(linhas.into_iter().collect())
 }
 
-/// Por que o texto não pode atravessar, com a linha. O mesmo critério vale para sair e entrar.
-async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static str)>, Falha> {
+fn barrado_no_texto(texto: &str) -> Option<(usize, &'static str)> {
     let linha_de = |byte: usize| texto[..byte].matches('\n').count() + 1;
     if let Some(i) = texto.find("{{secret:") {
-        return Ok(Some((linha_de(i), "referência a segredo do cofre")));
+        return Some((linha_de(i), "referência a segredo do cofre"));
     }
     match ocultos::achar(texto) {
         Ok(achados) => {
             if let Some(o) = achados.first() {
-                return Ok(Some((linha_de(o.inicio), "senha entre || ||")));
+                return Some((linha_de(o.inicio), "senha entre || ||"));
             }
         }
         Err(_) => {
@@ -137,14 +143,22 @@ async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static
                 .split('\n')
                 .position(|l| ocultos::achar(l).is_err())
                 .map_or(1, |i| i + 1);
-            return Ok(Some((n, "|| sem par")));
+            return Some((n, "|| sem par"));
         }
     }
     if let Some(&n) = formato::linhas_suspeitas(texto).first() {
-        return Ok(Some((n, "linha com cara de senha em claro")));
+        return Some((n, "linha com cara de senha em claro"));
     }
     if let Some(i) = chaves::achar(texto) {
-        return Ok(Some((linha_de(i), "chave ou token de acesso")));
+        return Some((linha_de(i), "chave ou token de acesso"));
+    }
+    None
+}
+
+/// Por que o texto não pode atravessar, com a linha. O mesmo critério vale para sair e entrar.
+async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static str)>, Falha> {
+    if let Some(achado) = barrado_no_texto(texto) {
+        return Ok(Some(achado));
     }
     if !tem_senha(estado, texto).await? {
         return Ok(None);
@@ -403,16 +417,20 @@ async fn auditar(
 
 /// Lê um arquivo comum dentro dos limites; `rel` é o que aparece na mensagem.
 fn ler_arquivo(caminho: &Path, rel: &str) -> Result<String, String> {
+    ler_com_limite(caminho, rel, TAMANHO)
+}
+
+fn ler_com_limite(caminho: &Path, rel: &str, limite: u64) -> Result<String, String> {
     let m = fs::symlink_metadata(caminho).map_err(|_| format!("{rel}: não encontrado"))?;
     if !m.is_file() {
         return Err(format!("{rel}: link simbólico ou não é arquivo"));
     }
     let mut texto = Vec::new();
     fs::File::open(caminho)
-        .and_then(|f| f.take(TAMANHO + 1).read_to_end(&mut texto))
+        .and_then(|f| f.take(limite + 1).read_to_end(&mut texto))
         .map_err(|_| format!("{rel}: não consegui ler"))?;
-    if texto.len() as u64 > TAMANHO {
-        return Err(format!("{rel}: passa de 256 KB"));
+    if texto.len() as u64 > limite {
+        return Err(format!("{rel}: passa de {} KB", limite / 1024));
     }
     String::from_utf8(texto).map_err(|_| format!("{rel}: não é UTF-8"))
 }
@@ -437,11 +455,14 @@ type Lido = (
     anexos::ImagensPacote,
 );
 
-async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
+async fn ler_pacote(estado: &Estado, raiz: &Path, exportacao: bool) -> Result<Lido, Falha> {
     let manifesto = ler_arquivo(&raiz.join("pacote.json"), "pacote.json")?;
     let manifesto: Manifesto = serde_json::from_str(&manifesto)
         .map_err(|e| format!("pacote.json inválido na linha {}", e.line()))?;
-    if !matches!(manifesto.formato.as_str(), FORMATO | FORMATO_ANTIGO) {
+    if exportacao && manifesto.formato != tudo::FORMATO_TUDO {
+        return Err("esperado um pacote da exportação geral".into());
+    }
+    if !exportacao && !matches!(manifesto.formato.as_str(), FORMATO | FORMATO_ANTIGO) {
         return Err(
             format!("pacote.json: formato precisa ser {FORMATO} ou {FORMATO_ANTIGO}").into(),
         );
@@ -455,7 +476,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
     let (mut pastas, mut canais) = (HashSet::new(), HashSet::new());
     for nome in nomes {
         canais::validar(nome, None)?;
-        if tem_senha(estado, nome).await? {
+        if (exportacao && barrado_no_texto(nome).is_some()) || tem_senha(estado, nome).await? {
             return Err("pacote.json: há uma senha cadastrada num nome".into());
         }
     }
@@ -483,7 +504,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
         if e.file_type()?.is_symlink() {
             return Err("há um link simbólico na raiz do pacote".into());
         }
-        if nome == "_imagens" && manifesto.formato == FORMATO && e.file_type()?.is_dir() {
+        if nome == "_imagens" && manifesto.formato != FORMATO_ANTIGO && e.file_type()?.is_dir() {
             continue;
         }
         if !pastas.contains(&nome) {
@@ -492,8 +513,11 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
     }
     for (canal, c) in manifesto.canais.iter().enumerate() {
         let pasta = raiz.join(&c.pasta);
-        if !fs::symlink_metadata(&pasta).is_ok_and(|m| m.is_dir()) {
-            return Err(format!("{}: a pasta não existe ou é link simbólico", c.pasta).into());
+        match fs::symlink_metadata(&pasta) {
+            Ok(m) if m.is_dir() => {}
+            // Uma pasta vazia pode ter sumido no armazenamento de objetos.
+            Err(e) if exportacao && e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err(format!("{}: a pasta não existe ou é link simbólico", c.pasta).into()),
         }
         let mut arquivos = Vec::new();
         for e in fs::read_dir(&pasta)? {
@@ -515,7 +539,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
         }
         arquivos.sort();
         for nome in arquivos {
-            if entradas.len() + barradas.len() >= ARQUIVOS {
+            if !exportacao && entradas.len() + barradas.len() >= ARQUIVOS {
                 return Err("mais de 1.000 arquivos no pacote".into());
             }
             let caminho = format!("{}/{nome}", c.pasta);
@@ -526,21 +550,46 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
             if chaves::achar(&caminho).is_some() {
                 return Err("há uma chave ou token num nome de arquivo".into());
             }
-            let arquivo = ler_arquivo(&pasta.join(&nome), &caminho)?;
-            let (cabecalho, texto, desconhecidas) = match formato::ler(&arquivo) {
+            let limite = if exportacao {
+                tudo::TAMANHO_NOTA
+            } else {
+                TAMANHO
+            };
+            let arquivo = ler_com_limite(&pasta.join(&nome), &caminho, limite)?;
+            let lido = if exportacao {
+                formato::ler_exportacao(&arquivo)
+            } else {
+                formato::ler(&arquivo)
+            };
+            let (cabecalho, texto, desconhecidas) = match lido {
                 Ok(lido) => lido,
                 Err(m) => {
                     barradas.push((caminho.clone(), format!("{caminho}: {m}")));
                     continue;
                 }
             };
-            for n in desconhecidas {
-                avisos.push(format!("{caminho}, linha {n}: chave desconhecida"));
+            if !exportacao {
+                for n in desconhecidas {
+                    avisos.push(format!("{caminho}, linha {n}: chave desconhecida"));
+                }
             }
             // As linhas do cabeçalho contam na numeração que a mensagem mostra.
             let antes = arquivo[..arquivo.len() - texto.len()].matches('\n').count();
             let no_cabecalho = &arquivo[..arquivo.len() - texto.len()];
+            let restaurado;
             let mut achado = barrado(estado, no_cabecalho).await?;
+            if exportacao && achado.is_none() {
+                achado = barrado(estado, texto).await?;
+            }
+            let texto = if exportacao {
+                restaurado = tudo::desfazer_links(no_cabecalho, texto)?;
+                &restaurado
+            } else {
+                texto
+            };
+            if exportacao && achado.is_none() {
+                achado = barrado(estado, &cabecalho.titulo).await?;
+            }
             // Sozinha também: em `descricao: Senha: x` o critério de linha não vê o nome.
             if let (None, Some(d)) = (achado, &cabecalho.descricao)
                 && let Some((_, motivo)) = barrado(estado, d).await?
@@ -557,7 +606,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
                     .await?
                     .map(|(n, motivo)| (n + antes, motivo)),
             };
-            let texto = if manifesto.formato == FORMATO {
+            let texto = if manifesto.formato != FORMATO_ANTIGO {
                 anexos::ler_referencias(raiz, texto, &caminho, &mut imagens).await?
             } else {
                 texto.to_string()
@@ -597,10 +646,25 @@ pub(crate) async fn importar(
     espaco: &str,
     pular_barradas: bool,
 ) -> Result<(), Falha> {
+    importar_pacote(estado, raiz, aplicar, quem_ve, espaco, pular_barradas, None)
+        .await
+        .map(|_| ())
+}
+
+async fn importar_pacote(
+    estado: &Estado,
+    raiz: &Path,
+    aplicar: bool,
+    quem_ve: Option<&str>,
+    espaco: &str,
+    pular_barradas: bool,
+    exportacao: Option<Option<i64>>,
+) -> Result<i64, Falha> {
     if espaco == "ia" && quem_ve.is_some() {
         return Err("o espaço IA não tem quem vê: tire o --quem-ve".into());
     }
-    let (manifesto, entradas, avisos, mut barradas, mut imagens) = ler_pacote(estado, raiz).await?;
+    let (manifesto, entradas, avisos, mut barradas, mut imagens) =
+        ler_pacote(estado, raiz, exportacao.is_some()).await?;
     let autor = sessao::autor_local(estado).await?;
     // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
     // Mesma fila das permissões: o grupo novo nasce com lista, e duas importações não criam em dobro.
@@ -619,15 +683,18 @@ pub(crate) async fn importar(
     }
 
     let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
-    let grupo: Option<(i64, Option<String>, bool)> = sqlx::query_as(
-        "SELECT id, quem_ve(id, NULL), arquivada_em IS NOT NULL FROM categorias
+    let grupo: Option<(i64, Option<String>, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT id, quem_ve(id, NULL), arquivada_em IS NOT NULL, pai_id FROM categorias
          WHERE espaco = $2 AND apagada_em IS NULL AND lower(nome) = lower($1)",
     )
     .bind(&manifesto.grupo)
     .bind(espaco)
     .fetch_optional(&mut *m.tx)
     .await?;
-    if let Some((_, atual, arquivado)) = &grupo {
+    if let Some((_, atual, arquivado, pai)) = &grupo {
+        if exportacao.is_some_and(|esperado| esperado != *pai) {
+            return Err("o grupo já existe em outro lugar".into());
+        }
         if *arquivado {
             return Err("o grupo do pacote está arquivado".into());
         }
@@ -812,11 +879,16 @@ pub(crate) async fn importar(
     }
     if !aplicar {
         println!("nada foi gravado; repita com --aplicar");
-        return Ok(());
+        return Ok(0);
     }
 
     let categoria = match grupo {
         Some((id, ..)) => id,
+        None if let Some(Some(pai)) = exportacao => {
+            canais::validar(&manifesto.grupo, None)?;
+            canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, espaco, Some(pai))
+                .await?
+        }
         // Como na tela: grupo da IA não tem lista.
         None if espaco == "ia" => {
             canais::validar(&manifesto.grupo, None)?;
@@ -895,6 +967,12 @@ pub(crate) async fn importar(
         anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         let linhas = documentos::contagem(&d.conteudo, &e.texto).await?;
         documentos::gravar(&mut m.tx, d.id, d.numero, autor, &texto(e), linhas, None).await?;
+        if exportacao.is_some() && espaco == "ia" {
+            sqlx::query("UPDATE documentos SET estado_revisao = 'nao_revisado' WHERE id = $1")
+                .bind(d.id)
+                .execute(&mut *m.tx)
+                .await?;
+        }
         documentos::manter_fontes(&mut m.tx, d.id, d.numero, d.numero).await?;
         descrever(&mut m.tx, d.id, e.cabecalho.descricao.as_deref()).await?;
         guardar_origem(
@@ -934,5 +1012,5 @@ pub(crate) async fn importar(
     }
     m.tx.commit().await?;
     println!("gravado");
-    Ok(())
+    Ok(categoria)
 }

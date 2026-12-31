@@ -1569,6 +1569,7 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
     }
     caso("delete", "/sessao", "/sessao".into(), None, false);
     for (metodo, rota, corpo) in [
+        ("get", "/exportar", Value::Null),
         ("get", "/tokens", Value::Null),
         (
             "post",

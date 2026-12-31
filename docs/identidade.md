@@ -89,7 +89,7 @@ Vale `leitura.md`: árvore com `role="tree"`, `treeitem` e `aria-expanded`, abas
 Cada uma termina com a lista exata de arquivos criados e alterados, as variáveis novas (também no `.env.example` e no README) e como testar `local`, `none` e a exportação.
 1. `AuthProvider`, `AUTH_MODE`, primeiro acesso, `none` e `http://localhost`.
 2. Tokens, identidade das IAs, as duas chaves, sessões.
-3. Exportar tudo, `.zip` e agendamento.
+3. Exportar tudo, `.zip` e agendamento (feito).
 
 ## Aceite
 1. Do zero, sem editar `.env`, sem AD e sem certificado: `infra/instalar.sh` até a primeira página escrita em menos de 5 minutos, sem aviso do navegador e sem terminal depois da subida.

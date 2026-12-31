@@ -17,6 +17,15 @@ pub struct Cabecalho {
 /// Separa cabeçalho e texto. O texto volta byte a byte; o último item são as linhas (a partir
 /// de 1) com chave desconhecida. O erro diz o que corrigir sem repetir o conteúdo.
 pub fn ler(arquivo: &str) -> Result<(Cabecalho, &str, Vec<usize>), String> {
+    ler_cabecalho(arquivo, false)
+}
+
+/// Lê o cabeçalho da exportação geral, com valores de texto entre aspas YAML/JSON.
+pub fn ler_exportacao(arquivo: &str) -> Result<(Cabecalho, &str, Vec<usize>), String> {
+    ler_cabecalho(arquivo, true)
+}
+
+fn ler_cabecalho(arquivo: &str, exportacao: bool) -> Result<(Cabecalho, &str, Vec<usize>), String> {
     let mut linhas = arquivo.split_inclusive('\n');
     let abre = linhas.next().unwrap_or_default();
     if abre.trim_end() != "---" {
@@ -52,7 +61,13 @@ pub fn ler(arquivo: &str) -> Result<(Cabecalho, &str, Vec<usize>), String> {
         let (chave, valor) = linha
             .split_once(':')
             .ok_or_else(|| format!("linha {}: esperado chave: valor", i + 2))?;
-        let valor = valor.trim().to_string();
+        let valor = if exportacao && matches!(chave, "titulo" | "tipo" | "descricao") {
+            serde_json::from_str::<Option<String>>(valor.trim())
+                .map_err(|_| format!("linha {}: texto entre aspas esperado", i + 2))?
+                .unwrap_or_default()
+        } else {
+            valor.trim().to_string()
+        };
         match chave.trim() {
             "titulo" => titulo = Some(valor),
             "tipo" => tipo = Some(valor),

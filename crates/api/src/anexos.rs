@@ -596,6 +596,25 @@ pub(crate) async fn exportar(
     documento: i64,
     texto: &str,
 ) -> Result<String, crate::Falha> {
+    exportar_para(conexao, documento, texto, |nome, bytes| {
+        let pasta = raiz.join("_imagens");
+        std::fs::create_dir_all(&pasta)?;
+        std::fs::write(pasta.join(nome), bytes)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Copia imagens da página para o destino e torna relativos os links do Markdown.
+pub(crate) async fn exportar_para<E>(
+    conexao: &mut PgConnection,
+    documento: i64,
+    texto: &str,
+    mut gravar: impl FnMut(&str, &[u8]) -> Result<(), E>,
+) -> Result<String, E>
+where
+    E: From<sqlx::Error> + From<Erro>,
+{
     let mut saida = texto.to_string();
     let mut caminhos = std::collections::HashMap::new();
     for id in referencias(texto).collect::<std::collections::BTreeSet<_>>() {
@@ -610,16 +629,15 @@ pub(crate) async fn exportar(
         let Some((tipo, bytes)) = imagem else {
             continue;
         };
-        let (ext, bytes) = match tipo.as_str() {
-            "image/png" => ("png", bytes),
-            "image/jpeg" => ("jpg", bytes),
-            "image/webp" => ("webp", bytes),
-            _ => return Err("tipo de imagem inválido no banco".into()),
+        let ext = match tipo.as_str() {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            _ => return Err(Erro::Interno("tipo de imagem inválido no banco".into()).into()),
         };
-        let pasta = raiz.join("_imagens");
-        std::fs::create_dir_all(&pasta)?;
-        std::fs::write(pasta.join(format!("{id}.{ext}")), bytes)?;
-        caminhos.insert(id, format!("../_imagens/{id}.{ext}"));
+        let nome = format!("{id}.{ext}");
+        gravar(&nome, &bytes)?;
+        caminhos.insert(id, format!("../_imagens/{nome}"));
     }
     for (faixa, destino) in destinos(texto).collect::<Vec<_>>().into_iter().rev() {
         if let Some(caminho) = destino

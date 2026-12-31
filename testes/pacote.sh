@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Aceite de docs/pacote.md em instalações descartáveis (outro projeto, outras portas, segredos
-# próprios). Requisito: imagem construída (docker compose build).
+# próprios). Requisitos: imagem construída (docker compose build) e Python com PyYAML.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 raiz=$PWD
@@ -188,4 +188,111 @@ certo importar "$base/convertido" --aplicar --espaco ia
 ok "8: pasta convertida entra no espaço IA e reimportar não muda nada"
 [[ $(sql 'SELECT verificar_auditoria() IS NULL, (SELECT count(*) FROM verificar_revisoes())') == 't|0' ]] || morre "cadeia"
 cd "$raiz"
+# Exportação geral em duas instalações vazias. Os títulos exercitam colisões de caminho.
+instalar
+pedir POST /categorias '{"nome":"Grupo / teste","grupo_leitura":null}'
+grupo=$(campo id)
+pedir POST /categorias "{\"nome\":\"..\",\"pai_id\":$grupo,\"grupo_leitura\":null}"
+sub=$(campo id)
+pedir POST /canais "{\"categoria_id\":$sub,\"nome\":\"só redes\",\"grupo_leitura\":\"redes\"}"
+restrito=$(campo id)
+pedir POST /categorias '{"nome":"Grupo IA","espaco":"ia","grupo_leitura":null}'
+grupo_ia=$(campo id)
+pedir POST /canais "{\"categoria_id\":$grupo_ia,\"nome\":\"Canal IA\",\"grupo_leitura\":null}"
+canal_ia=$(campo id)
+for titulo in 'Á / B' 'a / b' 'Á / B' '..' '# Sim: não'; do
+  pedir POST /documentos "{\"tipo\":\"doc\",\"canal_id\":$restrito,\"titulo\":\"$titulo\",\"conteudo\":\"Veja [[true]].\\nSenha: ||$CADASTRADA||\",\"grupo_segredo\":\"redes\"}"
+done
+python3 - "$base/amostra.png" <<'PYIMG'
+import struct
+import sys
+import zlib
+
+def bloco(tipo, dados):
+    return struct.pack(">I", len(dados)) + tipo + dados + struct.pack(">I", zlib.crc32(tipo + dados))
+
+with open(sys.argv[1], "wb") as png:
+    png.write(b"\x89PNG\r\n\x1a\n")
+    png.write(bloco(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)))
+    png.write(bloco(b"IDAT", zlib.compress(b"\0\xaa\xbb\xcc")))
+    png.write(bloco(b"IEND", b""))
+PYIMG
+corpo=$(curl -ksSf -b "$jar" -H "x-csrf: $csrf" -H 'Content-Type: image/png' \
+  --data-binary "@$base/amostra.png" "$URL/api/anexos")
+anexo=$(campo id)
+pedir POST /documentos "{\"tipo\":\"doc\",\"canal_id\":$canal_ia,\"titulo\":\"true\",\"conteudo\":\"![Amostra](anexo:$anexo)\"}"
+pedir POST /documentos "{\"tipo\":\"doc\",\"canal_id\":$canal_ia,\"titulo\":\"Título não publicado\",\"conteudo\":\"Palavra-chave: contrato\"}"
+pulada=$(campo id)
+sql "UPDATE canais SET nome = 'Senha: nome privado' WHERE id = $canal_ia"
+certo exportar-tudo "$base/tudo"
+[[ $saida == *"Páginas puladas: 1"* ]] || morre "faltou a contagem"
+grep -q "nome substituído" "$base/tudo/avisos.txt" || morre "faltou o aviso de nome"
+grep -rq "Senha: nome privado" "$base/tudo" && morre "nome sensível saiu"
+grep -q "página $pulada pulada" "$base/tudo/avisos.txt" || morre "faltou o aviso"
+[[ -s $base/tudo/restritos.txt ]] || morre "faltou a lista dos restritos"
+grep -rFq "$CADASTRADA" "$base/tudo" && morre "senha na exportação geral"
+curl -ksSf -b "$jar" "$URL/api/exportar" -o "$base/tudo.zip"
+certo exportar-tudo "$base/versoes" --guardar 1
+certo exportar-tudo "$base/versoes" --guardar 1
+[[ $(find "$base/versoes" -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 ]] ||
+  morre "não reteve uma versão"
+
+instalar
+certo importar-tudo "$base/tudo" --aplicar --quem-ve todos
+certo exportar-tudo "$base/volta"
+python3 - "$base" <<'PYTEST'
+from collections import Counter
+from pathlib import Path
+import sys
+import zipfile
+import yaml
+
+base = Path(sys.argv[1])
+
+def notas(arquivos):
+    saida = Counter()
+    for caminho, dados in arquivos:
+        assert ".." not in Path(caminho).parts and not Path(caminho).is_absolute()
+        nota = dados.decode()
+        assert nota.startswith("---\n")
+        cabecalho, texto = nota[4:].split("\n---\n", 1)
+        metadados = yaml.safe_load(cabecalho)
+        assert set(metadados) - {"links_lastro"} == {"titulo", "tipo", "descricao", "espaco", "estado",
+            "autor", "criado_em", "alterado_por", "alterado_em", "revisao", "aliases"}
+        assert metadados["aliases"] == [metadados["titulo"]]
+        if metadados["espaco"] == "humanos":
+            assert "|true]]" in texto
+        bruto = texto.encode()
+        for inicio, prefixo in reversed(metadados.get("links_lastro", [])):
+            prefixo = prefixo.encode()
+            assert bruto[inicio:inicio + len(prefixo)] == prefixo
+            bruto = bruto[:inicio] + bruto[inicio + len(prefixo):]
+        texto = bruto.decode()
+        assert isinstance(metadados["titulo"], str)
+        assert isinstance(metadados["criado_em"], str)
+        if metadados["espaco"] == "ia":
+            assert metadados["estado"] == "nao_revisado"
+        saida[metadados["espaco"], metadados["titulo"], texto] += 1
+    return saida
+
+def pasta(nome):
+    raiz = base / nome
+    return notas((str(p.relative_to(raiz)), p.read_bytes()) for p in raiz.rglob("*.md"))
+
+origem = pasta("tudo")
+assert sum(origem.values()) == 6
+assert origem == pasta("volta")
+imagens = {p.name: p.read_bytes() for p in (base / "tudo").rglob("_imagens/*")}
+assert len(imagens) == 1
+assert imagens == {p.name: p.read_bytes() for p in (base / "volta").rglob("_imagens/*")}
+with zipfile.ZipFile(base / "tudo.zip") as zipado:
+    assert zipado.testzip() is None
+    nomes = zipado.namelist()
+    assert len(nomes) == len(set(n.lower() for n in nomes))
+    assert notas((n, zipado.read(n)) for n in nomes if n.endswith(".md")) == origem
+    assert "restritos.txt" not in nomes
+    assert imagens == {Path(n).name: zipado.read(n) for n in nomes if "/_imagens/" in n}
+PYTEST
+ok "exportação geral: nomes, YAML, ZIP, retenção, senhas e ida e volta"
+
 echo "Aceite do pacote: completo."

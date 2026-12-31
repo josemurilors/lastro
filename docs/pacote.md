@@ -51,6 +51,23 @@ Texto…
 - Canal restrito fica de fora e é listado. Só entra com `--com-restritos`.
 - Pasta de destino precisa estar vazia. Exportação vai para a auditoria.
 
+## Exportar tudo
+
+Em **Configurações → Exportar tudo**, o ZIP leva a revisão atual das páginas que a sessão consegue ler, com imagens e links relativos. Um token de pessoa precisa de leitura em Humanos e IA. Escrever inclui ler. O ZIP usa até 64 MiB, 10.000 entradas e 45 segundos para ser montado, com até dois downloads simultâneos e um por pessoa. O envio do ZIP tem prazo de 60 segundos.
+
+`infra/pacote.sh exportar-tudo <pasta>` leva o conteúdo dos dois espaços, inclusive canais restritos, e lista seus caminhos em `restritos.txt`. Cada espaço tem pastas de grupo, subgrupo (quando houver) e canal. Os nomes de arquivo têm identificadores para evitar colisões. O título original fica no cabeçalho YAML.
+
+Páginas barradas pelo filtro de senhas, chaves e tokens são omitidas. `avisos.txt` lista o canal, o id e o motivo. Nomes de grupo ou canal barrados são substituídos por nomes neutros. O cabeçalho inclui o título como alias. Links simples para títulos visíveis apontam para o arquivo no Obsidian e voltam à forma original ao importar.
+
+- `infra/pacote.sh exportar-tudo <pasta> --guardar 7` guarda as últimas sete versões datadas. Também aceita destinos `remoto:pasta` do rclone.
+- `infra/pacote.sh agendar <pasta> --guardar 7` instala um timer diário do systemd do usuário. Para parar, rode `systemctl --user disable --now lastro-exportar.timer`.
+- Em disco local, a versão entra por renomeação após a conferência. Em armazenamento de objetos, a versão está pronta quando aparece o arquivo `.concluida`. A retenção roda após a publicação.
+- A exportação contém texto aberto. Mantenha o destino protegido. Ela não substitui a cópia cifrada.
+
+Para importar a árvore, descompacte o ZIP, se for o caso, e rode `infra/pacote.sh importar-tudo <pasta> --aplicar --quem-ve <quem>` com a conta de emergência configurada. A gravação é por grupo. `--quem-ve` define o acesso dos grupos Humanos, inclusive do conteúdo listado como restrito. Autoria, datas, estado e número da revisão no YAML servem de referência. Páginas importadas em IA entram como não revisadas. Senhas referenciadas saem com um marcador genérico.
+
+Para conferir em `local`, entre normalmente e baixe em Configurações. Em `none`, abra a instalação no endereço HTTP de loopback, com a sessão aberta, e repita o download. Compare com a exportação por terminal apenas se a pessoa da sessão tiver acesso a todo o conteúdo.
+
 ## Importar
 `infra/pacote.sh importar <pasta>` só **mostra** o que faria: novas, atualizadas, iguais, em conflito e barradas. `--aplicar` grava.
 - Tudo ou nada: um arquivo barrado impede a gravação inteira. Com `--pular-barradas`, o resto entra e as barradas são listadas (caminho, linha e motivo); a que já tinha sido importada fica como está.

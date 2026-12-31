@@ -11,6 +11,8 @@ name = "lastro"
 path = "src/main.rs"
 
 [dependencies]
+crc32fast = "1"
+futures-util = "0.3"
 argon2 = "0.6"
 axum = "0.8"
 lastro-core = { path = "../core" }

@@ -84,6 +84,7 @@ rotas! {
     "/sessao/senha" => post sessao::trocar_senha;
     "/sessoes" => get sessao::sessoes, delete sessao::encerrar_outras;
     "/sessoes/{id}" => delete sessao::encerrar;
+    "/exportar" => get pacote::tudo::baixar;
     "/tokens" => get tokens::listar, post tokens::criar;
     "/tokens/{id}" => delete tokens::revogar;
     "/ia" => get tokens::ia;

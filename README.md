@@ -53,6 +53,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Auditoria encadeada por hash, com a tela **Registros** para quem tem o poder `auditoria` ([detalhes](docs/registros.md)).
 - Grupo ou canal restrito não aparece para quem está fora dele (lista, busca, novidades e endereço direto respondem como se não existisse). O acesso é dado a pessoas e equipes (Ver, Escrever, Gerenciar); canal restrito dentro de grupo restrito exige os dois. Só a conta de emergência vê tudo ([permissões](docs/permissoes.md)).
 - Cópia de segurança diária cifrada, com restauração.
+- [Exportar tudo](docs/pacote.md#exportar-tudo) em Markdown, em ZIP pela tela ou por `infra/pacote.sh exportar-tudo`. É texto aberto e não substitui a cópia cifrada.
 - Troca de senha da conta local pelo painel.
 - Aviso quando o servidor demora, sem perder o texto.
 
@@ -64,7 +65,6 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 
 | Item | Especificação | Estado |
 | --- | --- | --- |
-| Exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado; hoje `infra/pacote.sh` exporta um grupo por vez |
 | Importar livros | [docs/importar-livros.md](docs/importar-livros.md) | especificado: Markdown, EPUB e PDF com texto; OCR depois |
 | Eliminar dados pessoais | [docs/eliminacao.md](docs/eliminacao.md) | especificado, detalhes a aprovar |
 | Acesso a servidores por IA | [docs/acesso-a-servidores.md](docs/acesso-a-servidores.md) | especificado |
@@ -177,7 +177,7 @@ Lista completa: [docs/seguranca.md](docs/seguranca.md).
 testes/banco.sh    # regras do banco, em Postgres descartável
 testes/cofre.sh    # auditoria e reabertura do cofre
 testes/migracao.sh # migração de permissões sobre dados ao acaso
-testes/pacote.sh   # levar e trazer pastas de Markdown (pede a imagem construída)
+testes/pacote.sh   # levar e trazer Markdown (pede a imagem construída e Python com PyYAML)
 testes/copia.sh    # cópia, desastre e restauração (pede rclone e a imagem construída)
 testes/api.sh      # API e cliente do cofre, com Postgres e OpenBao descartáveis
 testes/identidade.sh # do zero por infra/instalar.sh, sem login, recusas de subida (pede npm ci em web/)

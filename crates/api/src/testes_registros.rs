@@ -200,6 +200,7 @@ fn toda_acao_tem_frase() {
                     "snap",
                     "dump",
                     "sql",
+                    "rs", // caminhos de módulos Rust
                     "md",
                     "env",
                     "lock",

@@ -411,6 +411,7 @@ fn permitida(metodo: &str, rota: &str, ia: bool) -> bool {
         | ("POST", "/memoria/lembrar") => true,
         ("POST", "/categorias" | "/canais" | "/memoria/guardar")
         | ("PUT", "/categorias/{id}" | "/canais/{id}") => ia,
+        ("GET", "/exportar") => !ia,
         _ => false,
     }
 }
