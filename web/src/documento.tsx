@@ -183,7 +183,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
             {itens?.slice(0, 5).map((r) => (
               <li key={r.numero}>
                 <button type="button" aria-label={`r${r.numero} · ${r.autor.login}, comparar com a anterior`} onClick={() => (modo === 'ler' ? comparar(r.numero) : ir(`${caminhoBase}/diff?de=${r.numero - 1}&ate=${r.numero}`))}>
-                  <span>r{r.numero} · {r.autor.login}</span>
+                  <span>r{r.numero} · {r.autor.login}{r.autor.ia && ' · IA'}</span>
                   <span>{new Date(r.criada_em).toLocaleDateString('pt-BR')}</span>
                 </button>
               </li>

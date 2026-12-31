@@ -1,7 +1,12 @@
 //! Quem entra e como (docs/identidade.md). Só este módulo, `sessao.rs` e `ldap.rs` conhecem
 //! senha e AD; o resto do sistema recebe a sessão e a `Visao`.
 
-use std::{future::Future, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json,
@@ -112,7 +117,7 @@ impl Endereco {
     }
 }
 
-/// Como a pessoa entrou. `token` chega com os tokens (entrega 2).
+/// Como a pessoa entrou.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fonte {
     Local,
@@ -120,6 +125,8 @@ pub enum Fonte {
     Ldap(String),
     /// `AUTH_MODE=none`: ninguém digitou senha.
     Aberto,
+    /// `Authorization: Bearer`.
+    Token,
 }
 
 impl Fonte {
@@ -128,6 +135,7 @@ impl Fonte {
             Fonte::Local => "local",
             Fonte::Ldap(_) => "ldap",
             Fonte::Aberto => "aberto",
+            Fonte::Token => "token",
         }
     }
 }
@@ -294,6 +302,122 @@ impl AuthProvider for LdapAuthProvider<'_> {
     }
 }
 
+const POR_MINUTO: usize = 300;
+
+/// Conta mais um dentro da janela; `false` se já estava no limite.
+fn cabe(mapa: &Mutex<HashMap<i64, Vec<Instant>>>, chave: i64, janela: u64, limite: usize) -> bool {
+    let mut mapa = mapa.lock().unwrap();
+    let lista = mapa.entry(chave).or_default();
+    lista.retain(|t| t.elapsed() < Duration::from_secs(janela));
+    let cabe = lista.len() < limite;
+    if cabe {
+        lista.push(Instant::now());
+    }
+    cabe
+}
+
+/// Tokens de pessoa e de IA. Confere a cada pedido: revogado, vencido ou conta parada é 401.
+pub struct ApiTokenProvider;
+
+impl ApiTokenProvider {
+    pub async fn autenticar(
+        &self,
+        estado: &Estado,
+        token: &str,
+        metodo: &str,
+        rota: &str,
+    ) -> Result<Sessao, Erro> {
+        #[derive(sqlx::FromRow)]
+        struct Achado {
+            id: i64,
+            token: String,
+            escopos: Vec<String>,
+            usuario: i64,
+            login: String,
+            nome: String,
+            tipo: String,
+            emergencia: bool,
+        }
+        // Pessoa do AD só com a conferência em dia.
+        let a: Achado = sqlx::query_as(
+            "UPDATE tokens t SET usado_em = now() FROM usuarios u
+             WHERE t.hash = $1 AND u.id = t.usuario_id AND u.ativo AND t.revogado_em IS NULL
+               AND t.expira_em > now() AND (u.tipo <> 'pessoa' OR ad_fresco(u))
+             RETURNING t.id, t.nome AS token, t.escopos, u.id AS usuario, u.login, u.nome, u.tipo,
+                       u.emergencia",
+        )
+        .bind(crate::tokens::hash_do_token(token))
+        .fetch_optional(&estado.cfg.pool)
+        .await?
+        .ok_or(Erro::NaoAutenticado)?;
+        // O modo de entrada vale para o token como para a senha.
+        let entra = match a.tipo.as_str() {
+            "pessoa" => estado.cfg.modo.usa_ad(),
+            "local" if a.emergencia => estado.cfg.local.is_some(),
+            "local" => estado.cfg.modo != Modo::Ldap,
+            _ => true,
+        };
+        if !entra {
+            return Err(Erro::NaoAutenticado);
+        }
+        if !cabe(&estado.pedidos, a.id, 60, POR_MINUTO) {
+            return Err(Erro::Limite);
+        }
+        let ia = a.tipo == "ia";
+        if !permitida(metodo, rota, ia) {
+            return Err(Erro::Proibido);
+        }
+        if metodo != "GET" {
+            if ia {
+                let limite: i32 =
+                    sqlx::query_scalar("SELECT limite_escritas FROM agentes WHERE usuario_id = $1")
+                        .bind(a.usuario)
+                        .fetch_one(&estado.cfg.pool)
+                        .await?;
+                if !cabe(&estado.escritas, a.usuario, 3600, limite as usize) {
+                    return Err(Erro::Limite);
+                }
+            }
+            sqlx::query("SELECT auditar($1, 'token.escrita', 'token:' || $2, $3)")
+                .bind(a.usuario)
+                .bind(a.id)
+                .bind(json!({ "token": a.token, "metodo": metodo, "rota": rota }))
+                .execute(&estado.cfg.pool)
+                .await?;
+        }
+        let escopos = (!ia).then_some(a.escopos);
+        Ok(Sessao::de_token(
+            a.usuario,
+            a.login,
+            a.nome,
+            a.emergencia,
+            escopos,
+        ))
+    }
+}
+
+/// O que um token alcança; o resto é 403. Organizar grupos e canais é só da IA.
+fn permitida(metodo: &str, rota: &str, ia: bool) -> bool {
+    match (metodo, rota) {
+        (
+            "GET",
+            "/documentos"
+            | "/documentos/{id}"
+            | "/documentos/{id}/revisoes"
+            | "/documentos/{id}/revisoes/{numero}"
+            | "/documentos/{id}/diff"
+            | "/canais"
+            | "/canais/{id}/informacoes"
+            | "/anexos/{id}"
+            | "/feed",
+        )
+        | ("POST", "/documentos" | "/documentos/{id}/revisoes" | "/documentos/{id}/restaurar")
+        | ("PUT", "/documentos/{id}/arquivado") => true,
+        ("POST", "/categorias" | "/canais") | ("PUT", "/categorias/{id}" | "/canais/{id}") => ia,
+        _ => false,
+    }
+}
+
 /// `true` enquanto a instalação não tem conta nenhuma. Com AD ou `conta_local`, a entrada já existe.
 pub async fn primeiro_acesso_aberto(estado: &Estado) -> Result<bool, Erro> {
     if estado.cfg.modo.usa_ad() || estado.cfg.local.is_some() {
@@ -439,7 +563,7 @@ pub async fn usuarios(
                  WHERE a.acao = 'segredo.revelado' AND a.ator_id = u.id AND s.id = ANY($2)))
                ELSE '{}' END
             ORDER BY u.nome), '[]')
-         FROM usuarios u WHERE NOT u.emergencia",
+         FROM usuarios u WHERE NOT u.emergencia AND NOT u.ia",
     )
     .bind(v.administrador || v.pode("pessoas"))
     .bind(&v.segredos)

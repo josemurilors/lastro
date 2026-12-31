@@ -23,6 +23,8 @@ const TIPOS = [
   ['permissoes', 'Permissões'],
   ['pacotes', 'Pacotes'],
   ['barrados', 'Barrados'],
+  ['tokens', 'Tokens'],
+  ['ia', 'IA'],
 ]
 
 /** Os filtros do endereço, no formato da API: as datas viram instantes do fuso de quem olha. */

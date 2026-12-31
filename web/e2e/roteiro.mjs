@@ -1233,10 +1233,47 @@ async function aberto(p) {
   passo('sem login: entra direto, com a faixa; mostrar senha pede a senha da conta')
 }
 
+/** Configurações: token de IA pela tela, ligar a leitura, usar o token, sessões. */
+async function config(p) {
+  const aba = (nome) => ligacao(p.getByRole('navigation', { name: 'Configurações' }), nome)
+  await p.goto('/configuracoes')
+  await entrar(p)
+  await visivel(titulo(p, 'Configurações'))
+  const ler = p.getByRole('checkbox', { name: 'Permitir que a IA leia o espaço Humanos' })
+  const confirmar = p.getByRole('dialog', { name: 'Confirme sua senha' })
+  await ler.click()
+  await confirmarSenha(p)
+  await visivel(p.getByText(/visíveis? para a IA/))
+  await aba('Tokens').click()
+  await botao(p, 'Criar token').click()
+  const novo = p.getByRole('dialog', { name: 'Criar token' })
+  await novo.getByRole('radio', { name: 'Uma IA' }).check()
+  await campo(novo, 'Nome').fill('ajudante')
+  await capturar(p, 'criar-token')
+  await botao(novo, 'Criar').click()
+  const copia = p.getByRole('dialog', { name: 'Copie o token agora' })
+  await confirmar.or(copia).first().waitFor()
+  if (await confirmar.count()) await confirmarSenha(p)
+  const token = await copia.getByText(/^lastro_[0-9a-f]{64}$/).innerText()
+  const cabecalho = { headers: { authorization: `Bearer ${token}` } }
+  assert.equal((await p.request.get('/api/documentos', cabecalho)).status(), 200)
+  assert.equal((await p.request.get('/api/usuarios', cabecalho)).status(), 403)
+  await botao(copia, 'Fechar').click()
+  await visivel(p.getByRole('listitem', { name: 'ajudante' }))
+  await capturar(p, 'tokens')
+  await aba('IA').click()
+  await visivel(p.getByRole('listitem', { name: 'ajudante' }))
+  await capturar(p, 'configuracoes-ia')
+  await aba('Sessões').click()
+  await visivel(p.getByText(/esta sessão/))
+  await capturar(p, 'sessoes')
+  passo('configurações: chave da IA, token mostrado uma vez e aceito no cabeçalho, sessões')
+}
+
 const modo = process.argv[2]
 const pagina = await sessao()
 try {
-  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado, novo, aberto }[modo](pagina)
+  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado, novo, aberto, config }[modo](pagina)
 } catch (e) {
   problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
   await pagina.screenshot({ path: `${CAPTURAS}/falha-${modo}.png` })

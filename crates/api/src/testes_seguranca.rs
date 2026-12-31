@@ -747,7 +747,9 @@ async fn custo_200_pessoas_300_canais_2000_segredos() {
     let mut conexao = a.estado.cfg.pool.acquire().await.unwrap();
     let t = Instant::now();
     for _ in 0..10 {
-        crate::acesso::Visao::ler(&mut conexao, p).await.unwrap();
+        crate::acesso::Visao::ler(&mut conexao, &crate::sessao::sessao_local(p))
+            .await
+            .unwrap();
     }
     println!(
         "MEDIDA Visao::ler (pessoa): {:?} por pedido",
@@ -1861,7 +1863,9 @@ mod conferencia {
         let mut conexao = a.estado.cfg.pool.acquire().await.unwrap();
         let t = Instant::now();
         for _ in 0..10 {
-            crate::acesso::Visao::ler(&mut conexao, p).await.unwrap();
+            crate::acesso::Visao::ler(&mut conexao, &crate::sessao::sessao_local(p))
+                .await
+                .unwrap();
         }
         println!("MEDIDA Visao::ler: {:?}", t.elapsed() / 10);
         let mut tx = sqlx::Connection::begin(&mut *conexao).await.unwrap();

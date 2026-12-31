@@ -22,6 +22,13 @@ const FRASES: &[(&str, &str, &str)] = &[
     ("sessao.entrou", "entradas", "entrou"),
     ("sessao.local", "entradas", "entrou com conta local"),
     ("sessao.falhou", "entradas", "errou a entrada"),
+    ("sessao.encerrada", "entradas", "encerrou outra sessão"),
+    ("token.criado", "tokens", "criou o token"),
+    ("token.revogado", "tokens", "revogou o token"),
+    ("token.escrita", "tokens", "escreveu por token"),
+    ("ia.chaves", "ia", "mudou o que as IAs podem"),
+    ("ia.alterada", "ia", "ajustou uma IA"),
+    ("ia.arquivou", "ia", "arquivou o que uma IA criou"),
     (
         "senha.trocada",
         "entradas",
@@ -136,7 +143,7 @@ async fn eventos(estado: &Estado, v: &Visao, f: &Filtro, limite: i64) -> Result<
            'detalhes', CASE WHEN a.acao = 'registros.baixados' AND a.ator_id IS DISTINCT FROM $11
                        THEN a.detalhes - 'linhas' ELSE a.detalhes END,
            'ator', CASE WHEN u.id IS NOT NULL
-                   THEN jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo) END,
+                   THEN jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia) END,
            'alvo', CASE split_part(a.objeto, ':', 1)
              WHEN 'documento' THEN (SELECT jsonb_build_object('texto', r.titulo, 'link', '/documentos/' || d.id)
                FROM documentos d JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
@@ -192,6 +199,8 @@ async fn eventos(estado: &Estado, v: &Visao, f: &Filtro, limite: i64) -> Result<
                WHEN 'sessao' THEN true
                WHEN 'copia' THEN true
                WHEN 'registros' THEN true
+               WHEN 'token' THEN true
+               WHEN 'ia' THEN true
                ELSE $6 END
            ORDER BY a.seq DESC
            LIMIT $3) a

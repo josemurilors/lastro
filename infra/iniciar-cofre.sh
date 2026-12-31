@@ -83,7 +83,7 @@ elif [[ -s segredos/role_id && -s segredos/secret_id && -s segredos/copia_role_i
 elif [[ -s segredos/chave_recuperacao ]]; then
   gerar_root
 else
-  echo "Cofre inicializado, mas sem token root nem chave de recuperação. Veja 'Cofre' no README." >&2
+  echo "Cofre inicializado, mas sem token root nem chave de recuperação. Veja docs/seguranca.md." >&2
   exit 1
 fi
 export BAO_TOKEN

@@ -144,7 +144,70 @@ pub async fn listar(
     .bind(v.usuario)
     .fetch_one(&estado.cfg.pool)
     .await?;
+    let mut categorias = categorias;
+    if eu.sessao.por_token() {
+        sem_nomes(&mut categorias, &v);
+    }
     Ok(Json(json!({ "categorias": categorias })))
+}
+
+/// Token não vê pessoas nem equipes: sai o "quem vê", e o nível é o que o token alcança.
+fn sem_nomes(categorias: &mut Value, v: &Visao) {
+    let limpar = |item: &mut Value, nivel: u8| {
+        item["grupo_leitura"] = Value::Null;
+        item["nivel"] = nivel.into();
+    };
+    for g in categorias.as_array_mut().into_iter().flatten() {
+        let mut maior = 1;
+        for c in g["canais"].as_array_mut().into_iter().flatten() {
+            let id = c["id"].as_i64().unwrap_or_default();
+            let nivel = if v.escreve.contains(&id) { 2 } else { 1 };
+            maior = maior.max(nivel);
+            limpar(c, nivel);
+        }
+        limpar(g, maior);
+    }
+}
+
+/// Antes de a IA criar: o limite da identidade e, sem `mesmo_assim`, os nomes parecidos no espaço.
+async fn conferir_ia(
+    m: &mut Mudanca,
+    tabela: &str,
+    nome: &str,
+    mesmo_assim: bool,
+) -> Result<(), Erro> {
+    if !m.ator.agente {
+        return Ok(());
+    }
+    let (limite, visiveis) = match tabela {
+        "categorias" => ("limite_grupos", &m.ator.categorias),
+        _ => ("limite_canais", &m.ator.canais),
+    };
+    let cheio: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT (SELECT count(*) FROM {tabela} WHERE criado_por = $1) >= {limite}
+         FROM agentes WHERE usuario_id = $1"
+    )))
+    .bind(m.ator.usuario)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if cheio {
+        return Err(Erro::Limite);
+    }
+    if mesmo_assim {
+        return Ok(());
+    }
+    let parecidos: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object('id', id, 'nome', nome) ORDER BY id), '[]')
+         FROM {tabela} WHERE id = ANY($1) AND similarity(unaccent(nome), unaccent($2)) > 0.3"
+    )))
+    .bind(visiveis)
+    .bind(nome)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if parecidos.as_array().is_some_and(|p| !p.is_empty()) {
+        return Err(Erro::Parecidos(parecidos));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -159,6 +222,9 @@ pub struct Categoria {
     #[serde(default)]
     arquivada: bool,
     previa: Option<String>,
+    /// IA: cria mesmo havendo nome parecido.
+    #[serde(default)]
+    mesmo_assim: bool,
 }
 
 /// Grava o grupo de canais, sem lista de acesso, e o evento de auditoria.
@@ -229,6 +295,7 @@ pub async fn criar_categoria(
     sem_quem_ve(espaco, c.grupo_leitura.as_deref())?;
     let mut m = Mudanca::abrir(&estado, &eu).await?;
     exigir_criacao(&m.ator, espaco)?;
+    conferir_ia(&mut m, "categorias", &c.nome, c.mesmo_assim).await?;
     let antes = match c.grupo_leitura {
         Some(_) => Some(fotografar(&mut m.tx).await?),
         None => None,
@@ -296,6 +363,19 @@ pub async fn alterar_categoria(
         true => Some(fotografar(&mut m.tx).await?),
         false => None,
     };
+    let muda_arquivo: bool =
+        sqlx::query_scalar("SELECT (arquivada_em IS NOT NULL) <> $2 FROM categorias WHERE id = $1")
+            .bind(id)
+            .bind(c.arquivada)
+            .fetch_one(&mut *m.tx)
+            .await?;
+    if muda_arquivo {
+        let alheio = "SELECT EXISTS (SELECT FROM categorias g WHERE g.id = $1 AND g.criado_por IS DISTINCT FROM $2
+            UNION ALL SELECT FROM canais c WHERE c.categoria_id = $1 AND c.criado_por IS DISTINCT FROM $2
+            UNION ALL SELECT FROM documentos d JOIN canais c ON c.id = d.canal_id
+                      WHERE c.categoria_id = $1 AND d.criado_por <> $2)";
+        m.ator.so_o_que_criou(&mut m.tx, alheio, id).await?;
+    }
     sqlx::query(
         "UPDATE categorias SET nome = $2, ordem = $3,
              arquivada_em = CASE WHEN $4 THEN coalesce(arquivada_em, now()) END
@@ -342,6 +422,8 @@ pub struct NovoCanal {
     #[serde(deserialize_with = "explicito")]
     grupo_leitura: Option<String>,
     previa: Option<String>,
+    #[serde(default)]
+    mesmo_assim: bool,
 }
 
 #[derive(Deserialize)]
@@ -368,6 +450,7 @@ pub async fn criar_canal(
     exigir_gerencia(&v.categorias, &v.gerencia_grupos, c.categoria_id)?;
     let espaco = espaco_de(&mut m.tx, c.categoria_id).await?;
     sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
+    conferir_ia(&mut m, "canais", &c.nome, c.mesmo_assim).await?;
     let autor = m.ator.usuario;
     let antes = match c.grupo_leitura {
         Some(_) => Some(fotografar(&mut m.tx).await?),
@@ -427,6 +510,17 @@ pub async fn alterar_canal(
         true => Some(fotografar(&mut m.tx).await?),
         false => None,
     };
+    let muda_arquivo: bool =
+        sqlx::query_scalar("SELECT (arquivado_em IS NOT NULL) <> $2 FROM canais WHERE id = $1")
+            .bind(id)
+            .bind(c.arquivado)
+            .fetch_one(&mut *m.tx)
+            .await?;
+    if muda_arquivo {
+        let alheio = "SELECT EXISTS (SELECT FROM canais c WHERE c.id = $1 AND c.criado_por IS DISTINCT FROM $2
+            UNION ALL SELECT FROM documentos d WHERE d.canal_id = $1 AND d.criado_por <> $2)";
+        m.ator.so_o_que_criou(&mut m.tx, alheio, id).await?;
+    }
     sqlx::query(
         "UPDATE canais SET categoria_id = $2, nome = $3, ordem = $4,
              arquivado_em = CASE WHEN $5 THEN coalesce(arquivado_em, now()) END
@@ -479,8 +573,8 @@ pub async fn informacoes(
            SELECT d.id, jsonb_build_object(
              'id', d.id, 'tipo', d.tipo, 'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo,
              'criado_em', d.criado_em, 'atualizado_em', r.criada_em,
-             'autor', jsonb_build_object('nome', c.nome, 'login', c.login, 'ativo', c.ativo),
-             'editor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo)) AS item
+             'autor', jsonb_build_object('nome', c.nome, 'login', c.login, 'ativo', c.ativo, 'ia', c.ia),
+             'editor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia)) AS item
            FROM documentos d
            JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
            JOIN usuarios u ON u.id = r.autor_id

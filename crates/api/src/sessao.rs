@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, LazyLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use argon2::{
@@ -11,7 +11,7 @@ use argon2::{
 };
 use axum::{
     Json,
-    extract::{FromRequestParts, State},
+    extract::{FromRequestParts, MatchedPath, Path, State},
     http::{HeaderMap, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -22,7 +22,9 @@ use crate::{
     acesso::Visao,
     erro::{Corpo, Erro},
     estado::{ContaLocal, Estado},
-    identidade::{AuthProvider, Fonte, Identidade, LdapAuthProvider, LocalAuthProvider},
+    identidade::{
+        ApiTokenProvider, AuthProvider, Fonte, Identidade, LdapAuthProvider, LocalAuthProvider,
+    },
 };
 
 const DURACAO: Duration = Duration::from_secs(8 * 3600);
@@ -42,8 +44,22 @@ pub struct Sessao {
     pub emergencia: bool,
     pub grupos: Vec<String>,
     pub csrf: String,
+    /// Token de pessoa: o teto do que ele pode. A `Visao` aplica.
+    pub escopos: Option<Vec<String>>,
+    /// Identifica a sessão na lista; não serve para entrar.
+    id: String,
+    aparelho: String,
+    /// Milissegundos desde 1970.
+    entrou: u64,
+    usado: u64,
     expira: Instant,
     confirmado_ate: Option<Instant>,
+}
+
+fn agora_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub(crate) fn contem(grupos: &[String], grupo: &str) -> bool {
@@ -54,6 +70,36 @@ pub(crate) fn contem(grupos: &[String], grupo: &str) -> bool {
 }
 
 impl Sessao {
+    pub fn por_token(&self) -> bool {
+        self.fonte == Fonte::Token
+    }
+
+    /// Sessão de um pedido só: sem cookie, sem CSRF e nunca confirmada.
+    pub(crate) fn de_token(
+        usuario: i64,
+        login: String,
+        nome: String,
+        emergencia: bool,
+        escopos: Option<Vec<String>>,
+    ) -> Sessao {
+        Sessao {
+            usuario,
+            login,
+            nome,
+            fonte: Fonte::Token,
+            emergencia,
+            grupos: Vec::new(),
+            csrf: String::new(),
+            escopos,
+            id: String::new(),
+            aparelho: String::new(),
+            entrou: 0,
+            usado: 0,
+            expira: Instant::now(),
+            confirmado_ate: None,
+        }
+    }
+
     pub fn confirmado(&self) -> bool {
         self.confirmado_ate.is_some_and(|ate| Instant::now() < ate)
     }
@@ -102,7 +148,7 @@ impl Sessao {
     }
 }
 
-fn aleatorio() -> String {
+pub(crate) fn aleatorio() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("gerador do sistema");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -142,19 +188,45 @@ impl FromRequestParts<Arc<Estado>> for Autenticado {
     type Rejection = Erro;
 
     async fn from_request_parts(partes: &mut Parts, estado: &Arc<Estado>) -> Result<Self, Erro> {
-        let token = token_do_cookie(estado, &partes.headers).ok_or(Erro::NaoAutenticado)?;
-        let sessao = estado.sessoes.lock().unwrap().get(&token).cloned();
-        let sessao = sessao
-            .filter(|s| Instant::now() < s.expira)
-            .ok_or(Erro::NaoAutenticado)?;
-        if !matches!(partes.method, Method::GET | Method::HEAD)
-            && partes
-                .headers
-                .get("x-csrf")
-                .is_none_or(|v| v.as_bytes() != sessao.csrf.as_bytes())
-        {
-            return Err(Erro::Proibido);
-        }
+        // O token só vem no cabeçalho, nunca no endereço; com ele, o cookie não conta.
+        let portador = partes
+            .headers
+            .get(header::AUTHORIZATION)
+            .map(|v| v.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")));
+        let (token, sessao) = match portador {
+            Some(portador) => {
+                let rota = partes.extensions.get::<MatchedPath>();
+                let rota = rota.and_then(|r| r.as_str().strip_prefix("/api"));
+                let sessao = ApiTokenProvider
+                    .autenticar(
+                        estado,
+                        portador.ok_or(Erro::NaoAutenticado)?,
+                        partes.method.as_str(),
+                        rota.unwrap_or_default(),
+                    )
+                    .await?;
+                (String::new(), sessao)
+            }
+            None => {
+                let token = token_do_cookie(estado, &partes.headers).ok_or(Erro::NaoAutenticado)?;
+                let sessao = estado.sessoes.lock().unwrap().get_mut(&token).map(|s| {
+                    s.usado = agora_ms();
+                    s.clone()
+                });
+                let sessao = sessao
+                    .filter(|s| Instant::now() < s.expira)
+                    .ok_or(Erro::NaoAutenticado)?;
+                if !matches!(partes.method, Method::GET | Method::HEAD)
+                    && partes
+                        .headers
+                        .get("x-csrf")
+                        .is_none_or(|v| v.as_bytes() != sessao.csrf.as_bytes())
+                {
+                    return Err(Erro::Proibido);
+                }
+                (token, sessao)
+            }
+        };
         let (ativo, provisoria): (bool, bool) = sqlx::query_as(
             "SELECT u.ativo, coalesce(s.vence_em IS NOT NULL, false) FROM usuarios u
              LEFT JOIN senhas_contas s ON s.usuario_id = u.id WHERE u.id = $1",
@@ -367,6 +439,17 @@ pub(crate) async fn abrir(
         emergencia,
         grupos,
         csrf: aleatorio(),
+        escopos: None,
+        id: aleatorio()[..16].to_string(),
+        aparelho: cabecalhos
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect(),
+        entrou: agora_ms(),
+        usado: agora_ms(),
         expira: Instant::now() + DURACAO,
         confirmado_ate: None,
     };
@@ -478,6 +561,11 @@ pub(crate) fn sessao_local(usuario: i64) -> Sessao {
         emergencia: true,
         grupos: Vec::new(),
         csrf: String::new(),
+        escopos: None,
+        id: String::new(),
+        aparelho: String::new(),
+        entrou: 0,
+        usado: 0,
         expira: Instant::now() + DURACAO,
         confirmado_ate: None,
     }
@@ -626,4 +714,65 @@ pub async fn sair(State(estado): State<Arc<Estado>>, eu: Autenticado) -> Respons
     let (nome, seguro) = cookie(&estado);
     let cookie = format!("{nome}=; Path=/; HttpOnly{seguro}; SameSite=Strict; Max-Age=0");
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+/// As sessões abertas da própria pessoa.
+pub async fn sessoes(State(estado): State<Arc<Estado>>, eu: Autenticado) -> Json<Value> {
+    let mapa = estado.sessoes.lock().unwrap();
+    let agora = Instant::now();
+    let mut minhas: Vec<&Sessao> = mapa
+        .values()
+        .filter(|s| s.usuario == eu.sessao.usuario && agora < s.expira)
+        .collect();
+    minhas.sort_by_key(|s| std::cmp::Reverse(s.usado));
+    let itens: Vec<Value> = minhas
+        .iter()
+        .map(|s| {
+            json!({ "id": s.id, "aparelho": s.aparelho, "entrou": s.entrou, "usado": s.usado,
+                    "esta": s.id == eu.sessao.id })
+        })
+        .collect();
+    Json(json!({ "itens": itens }))
+}
+
+async fn encerrar_onde(
+    estado: &Estado,
+    eu: &Autenticado,
+    sai: impl Fn(&Sessao) -> bool,
+) -> Result<StatusCode, Erro> {
+    let antes;
+    let depois;
+    {
+        let mut mapa = estado.sessoes.lock().unwrap();
+        antes = mapa.len();
+        mapa.retain(|_, s| s.usuario != eu.sessao.usuario || !sai(s));
+        depois = mapa.len();
+    }
+    if antes == depois {
+        return Ok(StatusCode::NOT_FOUND);
+    }
+    let quantas = json!({ "quantas": antes - depois });
+    auditar(estado, Some(eu.sessao.usuario), "sessao.encerrada", quantas).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn encerrar_outras(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+) -> Result<StatusCode, Erro> {
+    let status = encerrar_onde(&estado, &eu, |s| s.id != eu.sessao.id).await?;
+    // Sem outra para encerrar não é erro.
+    Ok(if status == StatusCode::NOT_FOUND {
+        StatusCode::NO_CONTENT
+    } else {
+        status
+    })
+}
+
+pub async fn encerrar(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Erro> {
+    encerrar_onde(&estado, &eu, |s| s.id == id).await
 }

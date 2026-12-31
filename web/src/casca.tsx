@@ -7,6 +7,7 @@ import { Arvore, ESPACOS, Organizar, visiveis } from './arvore'
 import { Busca, type Acao } from './busca'
 import { acharCanal, enderecoDo } from './canais'
 import { Canal } from './canal'
+import { Configuracoes } from './configuracoes'
 import { Dialogo, Link } from './comum'
 import { App } from './contexto'
 import { Pagina, type Modo } from './documento'
@@ -125,6 +126,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
     { nome: 'Ir para Segredos', icone: 'segredos', fazer: () => ir('/segredos') },
     { nome: 'Ir para Pessoas e acesso', icone: 'pessoas', fazer: () => ir('/pessoas') },
     ...(eu.poderes.includes('auditoria') ? [{ nome: 'Ir para Registros', icone: 'registros', fazer: () => ir('/registros') } as Acao] : []),
+    { nome: 'Ir para Configurações', icone: 'editar', fazer: () => ir('/configuracoes') },
     { nome: 'Trocar tema', icone: 'tema', fazer: trocarTema },
     { nome: 'Lista de atalhos', icone: 'teclado', fazer: () => setAberto('atalhos') },
   ]
@@ -160,6 +162,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
     )
   } else if (primeiro === 'segredos') tela = outra(<Segredos />)
   else if (primeiro === 'pessoas') tela = outra(<Gente />)
+  else if (primeiro === 'configuracoes') tela = outra(<Configuracoes />)
   else if (primeiro === 'registros' && eu.poderes.includes('auditoria')) tela = outra(<Registros />)
   else if (primeiro === 'novo') {
     tela = (
@@ -204,6 +207,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
             {pe('/segredos', 'segredos', 'Segredos')}
             {pe('/pessoas', 'pessoas', 'Pessoas e acesso')}
             {eu.poderes.includes('auditoria') && pe('/registros', 'registros', 'Registros')}
+            {pe('/configuracoes', 'chave', 'Configurações')}
             {podeOrganizar && (
               <button type="button" onClick={() => setAberto('organizar')}>
                 <Icone n="editar" /> Organizar

@@ -444,7 +444,7 @@ pub async fn obter(
 ) -> Result<Response, Erro> {
     let mut tx = estado.cfg.pool.begin().await?;
     fila::entre_mudancas(&mut tx).await?;
-    let visao = Visao::ler(&mut tx, eu.sessao.usuario).await?;
+    let visao = Visao::ler(&mut tx, &eu.sessao).await?;
     let (tipo, conteudo, apagado_em, apagado_por): (
         String,
         Option<Vec<u8>>,
@@ -510,7 +510,7 @@ pub async fn apagar(
     }
     let mut tx = estado.cfg.pool.begin().await?;
     fila::entre_mudancas(&mut tx).await?;
-    let visao = Visao::ler(&mut tx, eu.sessao.usuario).await?;
+    let visao = Visao::ler(&mut tx, &eu.sessao).await?;
     if !visao.administrador {
         return Err(Erro::Proibido);
     }

@@ -42,7 +42,7 @@ impl Mudanca {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('permissoes'))")
             .execute(&mut *tx)
             .await?;
-        let ator = Visao::ler(&mut tx, eu.sessao.usuario).await?;
+        let ator = Visao::ler(&mut tx, &eu.sessao).await?;
         let administradores = sqlx::query_scalar(ADMINISTRADORES)
             .fetch_one(&mut *tx)
             .await?;

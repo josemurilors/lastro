@@ -101,7 +101,7 @@ pub async fn listar(
                 JOIN equipes e ON e.id = x.equipe_id WHERE x.segredo_id = s.id), 'só pessoas escolhidas'),
             'trocado_em', s.trocado_em, 'protegida', cardinality(s.impressoes) > 0,
             'pode_revelar', s.id = ANY($1), 'responsavel', s.responsavel_id = $4,
-            'alterado_por', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo))
+            'alterado_por', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia))
             ORDER BY s.rotulo), '[]')
          FROM segredos s JOIN usuarios u ON u.id = s.alterado_por
          -- O Administrador vê o que há nos canais dele, para poder mudar quem revela, com rastro.
@@ -218,7 +218,7 @@ pub async fn trocar(
         .execute(&mut *tx)
         .await?;
     // De novo, na transação que grava: quem saiu da lista no meio do caminho não troca.
-    let agora = Visao::ler(&mut tx, eu.sessao.usuario).await?;
+    let agora = Visao::ler(&mut tx, &eu.sessao).await?;
     if !agora.segredos.contains(&id) {
         return Err(Erro::NaoEncontrado);
     }

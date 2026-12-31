@@ -21,6 +21,7 @@ mod sessao;
 mod sincronia;
 #[cfg(test)]
 mod testes;
+mod tokens;
 
 use std::{
     io::{BufRead, IsTerminal},
@@ -79,6 +80,14 @@ rotas! {
     "/sessao/local" => post sessao::entrar_local;
     "/sessao/confirmar" => post sessao::confirmar;
     "/sessao/senha" => post sessao::trocar_senha;
+    "/sessoes" => get sessao::sessoes, delete sessao::encerrar_outras;
+    "/sessoes/{id}" => delete sessao::encerrar;
+    "/tokens" => get tokens::listar, post tokens::criar;
+    "/tokens/{id}" => delete tokens::revogar;
+    "/ia" => get tokens::ia;
+    "/ia/chaves" => put tokens::mudar_chaves;
+    "/ia/{id}" => put tokens::ajustar;
+    "/ia/{id}/arquivar" => post tokens::arquivar;
     "/feed" => get consultas::feed;
     "/auditoria" => get registros::listar;
     "/auditoria/pessoas" => get registros::consultar;

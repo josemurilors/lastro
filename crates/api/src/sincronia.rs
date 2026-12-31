@@ -4,7 +4,7 @@ use crate::{
     estado::Estado,
     fila,
     ldap::Pessoa,
-    sessao::{atualizar_grupos, derrubar},
+    sessao::{atualizar_grupos, contem, derrubar},
 };
 
 /// Desativa quem o AD desabilitou ou apagou, reativa quem voltou e atualiza nome, login e grupos.
@@ -68,8 +68,23 @@ pub async fn sincronizar(estado: &Estado) -> Result<(), String> {
         if let Err(e) = atualizar.and(reativar) {
             eprintln!("usuário {id} não atualizado: {e}");
         }
+        if !contem(&p.grupos, &estado.cfg.grupo_acesso)
+            && let Err(e) = revogar(pool, *id).await
+        {
+            eprintln!("tokens do usuário {id} não revogados: {e}");
+        }
         atualizar_grupos(estado, *id, &p.grupos);
     }
+    Ok(())
+}
+
+async fn revogar(pool: &sqlx::PgPool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE tokens SET revogado_em = now() WHERE usuario_id = $1 AND revogado_em IS NULL",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

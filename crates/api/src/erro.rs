@@ -27,6 +27,10 @@ pub enum Erro {
     /// 422: canal aberto, a pessoa precisa dizer quem vê a senha.
     EscolherGrupo,
     MuitasTentativas,
+    /// 429: o limite da identidade ou do token.
+    Limite,
+    /// 409: a IA ia criar um grupo ou canal de nome parecido com os que já existem.
+    Parecidos(Value),
     /// 409: mudança que abre ou fecha acesso; devolve quem ganha, quem perde e o código a repetir.
     Previa(Value),
     Indisponivel(&'static str),
@@ -53,6 +57,12 @@ impl IntoResponse for Erro {
                 let corpo = json!({ "erro": "confirme quem ganha e quem perde", "previa": efeito });
                 return (StatusCode::CONFLICT, Json(corpo)).into_response();
             }
+            Erro::Parecidos(lista) => {
+                let corpo = json!({ "erro": "há nomes parecidos; use um deles ou mande mesmo_assim",
+                                    "parecidos": lista });
+                return (StatusCode::CONFLICT, Json(corpo)).into_response();
+            }
+            Erro::Limite => (StatusCode::TOO_MANY_REQUESTS, "limite atingido"),
             Erro::PedidoInvalido => (StatusCode::BAD_REQUEST, "pedido inválido"),
             Erro::Invalido(m) => (StatusCode::UNPROCESSABLE_ENTITY, *m),
             Erro::Campo(campo, m) => {

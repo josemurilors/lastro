@@ -45,7 +45,7 @@ pub async fn feed(
              'documento_id', r.documento_id, 'canal_id', d.canal_id, 'numero', r.numero, 'titulo', r.titulo, 'resumo', r.resumo,
              'linhas_mais', r.linhas_mais, 'linhas_menos', r.linhas_menos,
              'segredo_id', s.id, 'rotulo', s.rotulo,
-             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo))) AS item
+             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia))) AS item
            FROM auditoria a
            LEFT JOIN usuarios u ON u.id = a.ator_id
            LEFT JOIN revisoes r

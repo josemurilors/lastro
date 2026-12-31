@@ -47,6 +47,7 @@ navegador completo
 navegador espera
 navegador espacos
 navegador gente
+navegador config
 navegador teclado
 # Nem hash nem senha em log nenhum.
 registros=$(docker compose logs --no-color)

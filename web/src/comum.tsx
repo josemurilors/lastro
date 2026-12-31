@@ -20,7 +20,7 @@ export function Link({ para, children, ...resto }: { para: string } & AnchorHTML
   )
 }
 
-export const nome = (a: Autor) => (a.ativo ? a.nome : `${a.nome} (desativado)`)
+export const nome = (a: Autor) => `${a.nome}${a.ia ? ' · IA' : ''}${a.ativo ? '' : ' (desativado)'}`
 export const hora = (q: string) => new Date(q).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 export const dia = (q: string) => new Date(q).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })
 export const quando = (q: string) => new Date(q).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
@@ -45,6 +45,7 @@ export function Etiqueta({ numero, autor, em }: { numero?: number; autor: Autor;
     <span className="etiqueta" title={`${nome(autor)}, ${quando(em)}`}>
       {numero !== undefined && `r${numero} · `}
       {autor.login}
+      {autor.ia && ' · IA'}
       {!autor.ativo && ' (desativado)'} · {hora(em)}
     </span>
   )

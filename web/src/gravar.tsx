@@ -48,7 +48,7 @@ function PorPessoa({ titulo, itens }: { titulo: string; itens: Efeito[] }) {
  * Grava uma mudança de permissão: pede a senha quando o servidor exige (428) e mostra quem ganha e
  * quem perde antes de valer (409 com prévia). Ponha `dialogos` dentro do formulário ou diálogo.
  */
-export function useGravar(nota?: string) {
+export function useGravar(nota?: string, para = 'mudar quem acessa') {
   const [ocupado, setOcupado] = useState(false)
   const [erro, setErro] = useState<unknown>()
   const [passo, setPasso] = useState<ReactNode>()
@@ -66,7 +66,7 @@ export function useGravar(nota?: string) {
       const previa = e instanceof ErroApi && e.status === 409 ? (e.corpo.previa as Previa | undefined) : undefined
       const fechar = () => setPasso(undefined)
       if (e instanceof ErroApi && e.status === 428)
-        setPasso(<Confirmar para="mudar quem acessa" fechar={fechar} feito={() => void gravar(metodo, rota, corpo, feito)} />)
+        setPasso(<Confirmar para={para} fechar={fechar} feito={() => void gravar(metodo, rota, corpo, feito)} />)
       else if (previa)
         setPasso(
           <Dialogo titulo="Quem ganha e quem perde" fechar={fechar}>

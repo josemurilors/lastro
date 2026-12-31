@@ -43,6 +43,11 @@ pub struct Estado {
     pub(crate) tentativas: Mutex<HashMap<String, Vec<Instant>>>,
     /// Recusas do filtro de senhas por usuário.
     pub(crate) recusas: Mutex<HashMap<i64, Vec<Instant>>>,
+    /// Pedidos por token, no último minuto.
+    pub(crate) pedidos: Mutex<HashMap<i64, Vec<Instant>>>,
+    /// Escritas por IA, na última hora.
+    // shortcut: em memória; reiniciar zera a contagem.
+    pub(crate) escritas: Mutex<HashMap<i64, Vec<Instant>>>,
 }
 
 impl Estado {
@@ -52,6 +57,8 @@ impl Estado {
             sessoes: Default::default(),
             tentativas: Default::default(),
             recusas: Default::default(),
+            pedidos: Default::default(),
+            escritas: Default::default(),
         }
     }
 }

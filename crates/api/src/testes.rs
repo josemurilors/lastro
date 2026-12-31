@@ -906,7 +906,7 @@ async fn autor_desativado_pelo_ad() {
     let velha = chefe.get(&format!("/documentos/{id}/revisoes/1")).await;
     assert_eq!(
         velha["autor"],
-        json!({ "nome": "Pessoa ana", "login": "ana", "ativo": false })
+        json!({ "nome": "Pessoa ana", "login": "ana", "ativo": false, "ia": false })
     );
     let feed = chefe.get("/feed").await;
     let da_ana = feed["itens"]
@@ -1482,6 +1482,33 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         caso("post", rota, rota.into(), Some(corpo), true);
     }
     caso("delete", "/sessao", "/sessao".into(), None, false);
+    for (metodo, rota, corpo) in [
+        ("get", "/tokens", Value::Null),
+        (
+            "post",
+            "/tokens",
+            json!({ "nome": "t", "quem": "programa", "escopos": ["humanos:ler"] }),
+        ),
+        ("delete", "/tokens/{id}", Value::Null),
+        ("get", "/ia", Value::Null),
+        (
+            "put",
+            "/ia/chaves",
+            json!({ "le_humanos": false, "escreve": true, "canais": [] }),
+        ),
+        ("put", "/ia/{id}", json!({ "ativa": false })),
+        (
+            "post",
+            "/ia/{id}/arquivar",
+            json!({ "de": "2020-01-01", "ate": "2020-01-02" }),
+        ),
+        ("get", "/sessoes", Value::Null),
+        ("delete", "/sessoes", Value::Null),
+        ("delete", "/sessoes/{id}", Value::Null),
+    ] {
+        let corpo = (metodo != "get").then_some(corpo);
+        caso(metodo, rota, rota.replace("{id}", "999999"), corpo, false);
+    }
     let troca = json!({ "atual": "x", "nova": "uma senha bem comprida" });
     caso(
         "post",
@@ -2560,3 +2587,6 @@ async fn pacote_com_imagem_mantem_arquivos_ao_reexportar() {
     }
     fs::remove_dir_all(raiz).unwrap();
 }
+
+#[path = "testes_tokens.rs"]
+mod tokens;

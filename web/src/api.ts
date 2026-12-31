@@ -1,5 +1,5 @@
 export type Espaco = 'humano' | 'ia'
-export type Autor = { nome: string; login: string; ativo: boolean }
+export type Autor = { nome: string; login: string; ativo: boolean; ia?: boolean }
 export type Eu = { id: number; emergencia: boolean; provisoria: boolean; senha_refeita_por: string | null; login: string; nome: string; tipo: 'local' | 'pessoa'; grupos: string[]; admin: boolean; poderes: string[]; csrf: string }
 export type Item = { id: number; tipo: string; canal_id: number; espaco: Espaco; titulo: string; arquivado_em: string | null; atualizado_em: string; autor: Autor }
 export type Documento = {

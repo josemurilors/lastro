@@ -175,6 +175,10 @@ async fn grupo_dos_segredos(
     canal: i64,
     escolhido: Option<&Quem>,
 ) -> Result<Grupo, Erro> {
+    // Criar senha é escolher quem a revela: só quem entrou pela tela.
+    if eu.sessao.por_token() {
+        return Err(Erro::Invalido("um token não cria senha: tire o || ||"));
+    }
     estado.cfg.cofre.disponivel().await.map_err(|_| {
         Erro::Indisponivel(
             "cofre indisponível: a senha entre || || não foi guardada e nada foi salvo",
@@ -414,16 +418,16 @@ async fn travar(conexao: &mut PgConnection, id: i64) -> Result<i64, Erro> {
 /// A permissão de novo, na transação que grava: quem a perdeu no meio do caminho não grava.
 async fn conferir_na_gravacao(
     conexao: &mut PgConnection,
-    autor: i64,
+    eu: &Autenticado,
     canal: i64,
     grupo: Option<&Grupo>,
 ) -> Result<Visao, Erro> {
     fila::entre_mudancas(conexao).await?;
-    let v = Visao::ler(conexao, autor).await?;
+    let v = Visao::ler(conexao, &eu.sessao).await?;
     v.exigir_escrita(canal)?;
     if let Some(g) = grupo
         && !v.emergencia
-        && !e_membro(conexao, autor, g.equipe).await?
+        && !e_membro(conexao, v.usuario, g.equipe).await?
     {
         return Err(Erro::Proibido);
     }
@@ -447,7 +451,7 @@ async fn buscar_atual(estado: &Estado, visao: &Visao, id: i64) -> Resposta {
             'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', g.espaco, 'arquivado_em', d.arquivado_em,
             'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo, 'resumo', r.resumo,
             'criada_em', r.criada_em,
-            'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo),
+            'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia),
             'links', (SELECT coalesce(jsonb_agg(jsonb_build_object('texto', l.texto_alvo, 'destino_id',
                         (SELECT a.id FROM documentos a WHERE lower(a.titulo) = lower(l.texto_alvo)
                          AND a.canal_id = ANY($2) ORDER BY a.id LIMIT 1))
@@ -476,7 +480,7 @@ async fn buscar_revisao(
             'numero', r.numero, 'titulo', r.titulo, 'conteudo', r.conteudo, 'resumo', r.resumo,
             'linhas_mais', r.linhas_mais, 'linhas_menos', r.linhas_menos, 'restaurada_de', r.restaurada_de,
             'criada_em', r.criada_em, 'expurgada', r.expurgada_em IS NOT NULL,
-            'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo))
+            'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia))
          FROM revisoes r JOIN usuarios u ON u.id = r.autor_id
          WHERE r.documento_id = $1 AND r.numero = $2",
     )
@@ -519,7 +523,7 @@ async fn nova_revisao(
     }
     let mut tx = estado.cfg.pool.begin().await?;
     let canal = travar(&mut tx, id).await?;
-    conferir_na_gravacao(&mut tx, autor, canal, grupo.as_ref()).await?;
+    conferir_na_gravacao(&mut tx, eu, canal, grupo.as_ref()).await?;
     inserir_segredos(estado, &mut tx, &novos, grupo.as_ref(), canal, autor).await?;
     match gravar(
         &mut tx,
@@ -537,6 +541,13 @@ async fn nova_revisao(
             return Err(Erro::Conflito(buscar_atual(estado, &visao, id).await?.0));
         }
         r => r?,
+    }
+    // O que a IA muda volta a "não revisado".
+    if visao.agente {
+        sqlx::query("UPDATE documentos SET estado_revisao = 'nao_revisado' WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     let segredos = relatar(estado, &visao, autor, &novos).await?;
@@ -582,7 +593,7 @@ pub async fn criar(
         guardar_no_cofre(&estado, &novos).await?;
     }
     let mut tx = estado.cfg.pool.begin().await?;
-    conferir_na_gravacao(&mut tx, autor, n.canal_id, grupo.as_ref()).await?;
+    conferir_na_gravacao(&mut tx, &eu, n.canal_id, grupo.as_ref()).await?;
     inserir_segredos(&estado, &mut tx, &novos, grupo.as_ref(), n.canal_id, autor).await?;
     let id = inserir(&mut tx, n.canal_id, &n.tipo, autor, &texto).await?;
     tx.commit().await?;
@@ -676,7 +687,7 @@ pub async fn mover(
     let autor = eu.sessao.usuario;
     let mut tx = estado.cfg.pool.begin().await?;
     let de = travar(&mut tx, id).await?;
-    let v = conferir_na_gravacao(&mut tx, autor, de, None).await?;
+    let v = conferir_na_gravacao(&mut tx, &eu, de, None).await?;
     v.exigir_escrita(m.canal_id)?;
     if de != m.canal_id {
         fila::exigir_ad(&mut tx, autor).await?;
@@ -746,7 +757,7 @@ pub async fn listar(
            SELECT jsonb_build_object(
              'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', g.espaco, 'titulo', d.titulo,
              'arquivado_em', d.arquivado_em, 'atualizado_em', r.criada_em,
-             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo)) AS item
+             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia)) AS item
            FROM documentos d
            JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
            JOIN usuarios u ON u.id = r.autor_id
@@ -791,7 +802,7 @@ pub async fn historico(
              'numero', r.numero, 'titulo', r.titulo, 'resumo', r.resumo,
              'linhas_mais', r.linhas_mais, 'linhas_menos', r.linhas_menos, 'restaurada_de', r.restaurada_de,
              'criada_em', r.criada_em, 'expurgada', r.expurgada_em IS NOT NULL,
-             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo))
+             'autor', jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia))
              ORDER BY r.numero DESC), '[]')
            FROM revisoes r JOIN usuarios u ON u.id = r.autor_id WHERE r.documento_id = d.id))
          FROM documentos d WHERE d.id = $1 AND d.canal_id = ANY($2)",
@@ -842,7 +853,9 @@ pub async fn arquivar(
     visao.exigir_escrita(visao.documento(&estado, id).await?)?;
     let mut tx = estado.cfg.pool.begin().await?;
     let canal = travar(&mut tx, id).await?;
-    conferir_na_gravacao(&mut tx, eu.sessao.usuario, canal, None).await?;
+    conferir_na_gravacao(&mut tx, &eu, canal, None).await?;
+    let alheio = "SELECT EXISTS (SELECT FROM documentos WHERE id = $1 AND criado_por <> $2)";
+    visao.so_o_que_criou(&mut tx, alheio, id).await?;
     sqlx::query("SELECT arquivar_documento($1, $2, $3)")
         .bind(id)
         .bind(eu.sessao.usuario)

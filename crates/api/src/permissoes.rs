@@ -76,7 +76,7 @@ fn nome_valido(nome: &str) -> Result<(), Erro> {
 /// emergência.
 async fn conferir_pessoas(conexao: &mut PgConnection, ids: &[i64]) -> Result<(), Erro> {
     let validas: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM usuarios WHERE id = ANY($1) AND ativo AND NOT emergencia",
+        "SELECT count(*) FROM usuarios WHERE id = ANY($1) AND ativo AND NOT emergencia AND NOT ia",
     )
     .bind(ids)
     .fetch_one(conexao)
@@ -310,7 +310,7 @@ pub(crate) async fn fotografar(conexao: &mut PgConnection) -> Result<BTreeSet<Ef
     potencial(&mut sp).await?;
     let linhas: Vec<Efeito> = sqlx::query_as(AssertSqlSafe(format!(
         "WITH p AS MATERIALIZED (
-           SELECT array_agg(id) AS ids FROM usuarios WHERE ativo AND NOT emergencia)
+           SELECT array_agg(id) AS ids FROM usuarios WHERE ativo AND NOT emergencia AND NOT ia)
          SELECT c.usuario_id, 'canal', c.canal_id::text, c.nivel::int
          FROM p, canais_dos(p.ids) c WHERE c.nivel > 0
          UNION ALL SELECT g.usuario_id, 'grupo', g.categoria_id::text, g.nivel::int
@@ -335,7 +335,7 @@ pub(crate) async fn publico_do_movimento(
     potencial(&mut sp).await?;
     let linhas: Vec<(i64, i64)> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT c.usuario_id, c.canal_id
-         FROM canais_dos(ARRAY(SELECT id FROM usuarios WHERE ativo AND NOT emergencia)) c
+         FROM canais_dos(ARRAY(SELECT id FROM usuarios WHERE ativo AND NOT emergencia AND NOT ia)) c
          WHERE c.nivel > 0 AND c.canal_id IN ($1, $2)
          UNION ALL SELECT t.usuario, t.alvo::bigint FROM ({DE_TODOS}) t (usuario, tipo, alvo, nivel)
          WHERE t.tipo = 'canal' AND t.alvo::bigint IN ($1, $2)"
