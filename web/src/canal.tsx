@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react'
 import { api, type Informacao, type Salvo } from './api'
 import { ESPACOS } from './arvore'
-import { acharCanal, quemVe, requisitos } from './canais'
+import { acharCanal, nomeDoGrupo, quemVe, requisitos } from './canais'
 import { Aviso, Link, nome, Relativo, Situacao, useDados } from './comum'
 import { App } from './contexto'
 import { Cadeado, Icone } from './icones'
@@ -101,7 +101,7 @@ export function Canal({ id, admin }: { id: number; admin: React.ReactNode }) {
             <li className={`marca-ramo ramo-${grupo.espaco}`}>
               <Icone n={grupo.espaco} /> {ESPACOS[grupo.espaco]}
             </li>
-            <li>{grupo.nome}</li>
+            <li>{nomeDoGrupo(categorias, grupo)}</li>
           </ol>
         </nav>
         <h1>

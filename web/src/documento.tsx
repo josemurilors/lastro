@@ -3,7 +3,7 @@ import { api, type Canal, type Documento, ErroApi, explicar, type Revisao, type 
 import { ESPACOS, visiveis } from './arvore'
 import { idsDeSecao } from './blocos'
 import { Calado } from './calado'
-import { acharCanal, enderecoDo } from './canais'
+import { acharCanal, enderecoDo, nomeDoGrupo } from './canais'
 import { AvisoDeSenha, TIPOS } from './canal'
 import { Aviso, Contagem, Conferir, dia, Dialogo, Envio, Etiqueta, Falha, Link, nome, quando, Relativo, Situacao, useDados } from './comum'
 import { Conteudo } from './conteudo'
@@ -94,7 +94,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo, aoAbrir }: {
               </li>
               {achado && (
                 <>
-                  <li>{achado.grupo.nome}</li>
+                  <li>{nomeDoGrupo(categorias, achado.grupo)}</li>
                   <li>
                     <Link para={enderecoDo(achado.canal)}>{achado.canal.nome}</Link>
                     {achado.canal.restrito && <Cadeado />}
@@ -464,7 +464,7 @@ function Mover({ id, de, revisar, fechar }: { id: number; de: number; revisar?: 
         <select id="destino" name="canal" required onChange={(e) => setPara(Number(e.target.value))}>
           {revisar && <option value="">Escolha…</option>}
           {(revisar ? (['humano'] as const) : (['humano', 'ia'] as const)).flatMap((e) => visiveis(categorias, e)).map((g) => (
-            <optgroup key={g.id} label={g.espaco === 'ia' ? `IA · ${g.nome}` : g.nome}>
+            <optgroup key={g.id} label={`${g.espaco === 'ia' ? 'IA · ' : ''}${nomeDoGrupo(categorias, g)}`}>
               {g.canais.filter((c) => c.id !== de && (revisar ? recebe(c) : !c.arquivado_em)).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </optgroup>
           ))}

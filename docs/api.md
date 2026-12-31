@@ -11,6 +11,7 @@ Tudo em `/api`, JSON, cookie de sessão (`__Host-` com HTTPS) e cabeçalho `x-cs
 | `GET /config` | público: se há AD e cofre, se é sem login e se falta a primeira conta |
 | `POST /primeiro-acesso`, `/sessao/aberta` | criar a primeira conta; abrir sessão no modo `none` |
 | `/canais`, `/categorias`; `GET /canais/{id}/informacoes` | listar (só o visível), administrar, ler um canal |
+| `POST /categorias` com `pai_id`; `DELETE /categorias/{id}` | criar subgrupo (`grupo_leitura: null`); apagar grupo e subgrupos (204; 404, 403, 428 sem senha confirmada, 422 com canal que quem pede não gerencia) |
 | `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler |
 | `…/{id}/revisoes`, `/diff`, `/restaurar`, `/arquivado`, `/canal` | editar, histórico, comparar, restaurar, arquivar, mover |
 | `GET /memoria/mapa`, `/memoria/abrir`; `POST /memoria/lembrar` | [memória para IAs](memoria.md): mapa, abrir uma nota e buscar por trecho |

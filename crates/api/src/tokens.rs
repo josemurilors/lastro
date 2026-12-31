@@ -371,19 +371,26 @@ pub async fn arquivar(
     .await
     .map_err(data)?
     .rows_affected();
-    let grupos = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE categorias g SET arquivada_em = now()
-         WHERE g.criado_por = $1 AND g.{periodo} AND g.arquivada_em IS NULL AND g.id = ANY($4)
-           AND NOT EXISTS (SELECT FROM canais c WHERE c.categoria_id = g.id AND c.arquivado_em IS NULL)"
-    )))
-    .bind(id)
-    .bind(&p.de)
-    .bind(&p.ate)
-    .bind(&m.ator.categorias)
-    .execute(&mut *m.tx)
-    .await
-    .map_err(data)?
-    .rows_affected();
+    // Subgrupos primeiro: grupo com subgrupo que fica ativo também fica.
+    let mut grupos = 0;
+    for nivel in ["g.pai_id IS NOT NULL", "g.pai_id IS NULL"] {
+        grupos += sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE categorias g SET arquivada_em = now()
+             WHERE g.criado_por = $1 AND g.{periodo} AND g.arquivada_em IS NULL AND g.id = ANY($4)
+               AND {nivel}
+               AND NOT EXISTS (SELECT FROM canais c WHERE c.categoria_id = g.id AND c.arquivado_em IS NULL)
+               AND NOT EXISTS (SELECT FROM categorias s WHERE s.pai_id = g.id
+                     AND s.arquivada_em IS NULL AND s.apagada_em IS NULL)"
+        )))
+        .bind(id)
+        .bind(&p.de)
+        .bind(&p.ate)
+        .bind(&m.ator.categorias)
+        .execute(&mut *m.tx)
+        .await
+        .map_err(data)?
+        .rows_affected();
+    }
     let feito = json!({ "paginas": paginas, "canais": canais, "grupos": grupos });
     auditar(
         &mut m.tx,

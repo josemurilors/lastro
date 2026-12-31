@@ -6,7 +6,7 @@ import type { Salvo } from './api'
 import { Arvore, ESPACOS, Organizar, visiveis } from './arvore'
 import { Busca, type Acao } from './busca'
 import { Calado } from './calado'
-import { acharCanal, enderecoDo } from './canais'
+import { acharCanal, enderecoDo, nomeDoGrupo } from './canais'
 import { Canal } from './canal'
 import { Configuracoes } from './configuracoes'
 import { Dialogo, Link } from './comum'
@@ -306,7 +306,7 @@ function Nova({ titulo, canal, salvo }: { titulo: string; canal?: number; salvo:
           <span className={`marca-ramo ramo-${espaco}`}>
             <Icone n={espaco} /> {ESPACOS[espaco]}
           </span>
-          <span>{achado.grupo.nome} / {achado.canal.nome}</span>
+          <span>{nomeDoGrupo(categorias, achado.grupo)} / {achado.canal.nome}</span>
         </p>
       </header>
       <div className="miolo">
@@ -318,7 +318,7 @@ function Nova({ titulo, canal, salvo }: { titulo: string; canal?: number; salvo:
           onChange={(e) => ir(`/novo?canal=${e.target.value}${titulo ? `&titulo=${encodeURIComponent(titulo)}` : ''}`, true)}
         >
           {(['humano', 'ia'] as const).flatMap((e) => visiveis(categorias, e)).map((g) => (
-            <optgroup key={g.id} label={g.espaco === 'ia' ? `IA · ${g.nome}` : g.nome}>
+            <optgroup key={g.id} label={`${g.espaco === 'ia' ? 'IA · ' : ''}${nomeDoGrupo(categorias, g)}`}>
               {g.canais.filter((c) => !c.arquivado_em).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </optgroup>
           ))}

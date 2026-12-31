@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { api, type Item } from './api'
 import { ESPACOS } from './arvore'
-import { acharCanal, enderecoDo } from './canais'
+import { acharCanal, enderecoDo, nomeDoGrupo } from './canais'
 import { Lentos } from './comum'
 import { App } from './contexto'
 import { Icone, type NomeDeIcone } from './icones'
@@ -49,14 +49,14 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
   }
   const lugar = (id: number) => {
     const a = acharCanal(categorias, id)
-    return a ? `${ESPACOS[a.grupo.espaco]} › ${a.grupo.nome} › ${a.canal.nome}` : ''
+    return a ? `${ESPACOS[a.grupo.espaco]} › ${nomeDoGrupo(categorias, a.grupo)} › ${a.canal.nome}` : ''
   }
   const canais: Achado[] = categorias
     .flatMap((g) => g.canais.filter((c) => !c.arquivado_em).map((c) => ({ g, c })))
-    .filter(({ g, c }) => casa(`${c.nome} ${g.nome}`))
+    .filter(({ g, c }) => casa(`${c.nome} ${nomeDoGrupo(categorias, g)}`))
     .sort((a, b) => posto(a.c.nome) - posto(b.c.nome))
     .slice(0, 6)
-    .map(({ g, c }) => ({ chave: `c${c.id}`, icone: 'canal', nome: c.nome, caminho: `Canal · ${ESPACOS[g.espaco]} › ${g.nome}`, para: enderecoDo(c) }))
+    .map(({ g, c }) => ({ chave: `c${c.id}`, icone: 'canal', nome: c.nome, caminho: `Canal · ${ESPACOS[g.espaco]} › ${nomeDoGrupo(categorias, g)}`, para: enderecoDo(c) }))
   const buscando = !!termo && paginas.termo !== termo
   const doTexto: Achado[] = !termo || buscando
     ? []

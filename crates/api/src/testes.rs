@@ -1318,6 +1318,13 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         true,
     );
     caso(
+        "delete",
+        "/categorias/{id}",
+        format!("/categorias/{fechada}"),
+        None,
+        true,
+    );
+    caso(
         "put",
         "/canais/{id}",
         format!("/canais/{proprio}"),
@@ -2604,6 +2611,15 @@ async fn pacote_com_imagem_mantem_arquivos_ao_reexportar() {
         .unwrap_err();
         assert_eq!(erro.to_string(), "conflito de imagem no pacote");
     }
+    // Imagem presa num grupo apagado: para com o motivo, em vez de publicar imagem quebrada.
+    sqlx::query("UPDATE categorias SET apagada_em = now() WHERE nome = 'Ilustracoes'")
+        .execute(&b.estado.cfg.pool)
+        .await
+        .unwrap();
+    let erro = crate::pacote::importar(&b.estado, &segunda, true, Some("todos"), "humano", false)
+        .await
+        .unwrap_err();
+    assert!(erro.to_string().contains("grupo apagado"), "{erro}");
     fs::remove_dir_all(raiz).unwrap();
 }
 

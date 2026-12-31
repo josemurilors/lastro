@@ -3,7 +3,14 @@
 Equipes organizam a documentação em grupos; cada grupo tem canais (um setor, uma unidade, um sistema); cada canal guarda informações. Parte é restrita. O uso é o de um chat por canais, que a equipe já conhece; a diferença é que cada envio é uma **informação** com título, histórico e edição por colegas, não uma mensagem solta. O Lastro segue esse modelo, para a mudança não exigir reaprender onde as coisas ficam.
 
 ## Modelo
-- `categorias` (na tela, "grupo"): id, nome único, ordem, grupo_leitura (nulo: todos os que entram), arquivada_em.
+- `categorias` (na tela, "grupo"): id, nome, ordem, pai_id, arquivada_em, apagada_em, apagada_por. Nome único por espaço entre os não apagados, subgrupos inclusive.
+- Subgrupo: um nível só, no espaço do grupo de cima, que não muda depois de criado. Criar exige Gerenciar no de cima. Arquivar o de cima arquiva junto; reativar traz só os que foram arquivados com ele.
+- Apagar grupo é lógico: ele, os subgrupos, canais, páginas e senhas somem para todos, inclusive a conta de emergência e as IAs; nada sai do banco. Pede Gerenciar no grupo e em todos os canais dentro, e senha confirmada; IA e token não apagam. Fica na auditoria (`categoria.apagada`), para quem veria o grupo e a emergência.
+- Restaurar é só por SQL, como `lastro_dono` (leva também os subgrupos apagados junto; se o nome já foi reusado, renomeie antes):
+  ```sql
+  UPDATE categorias SET apagada_em = NULL, apagada_por = NULL
+  WHERE (id = 42 OR pai_id = 42) AND apagada_em = (SELECT apagada_em FROM categorias WHERE id = 42);
+  ```
 - `canais`: id, categoria_id, nome único dentro da categoria sem diferenciar caixa, grupo_leitura (nulo: herda da categoria), ordem, arquivado_em, criado_por. Endereço pelo id, com o nome só para leitura (`/canais/12-engenharia`).
 - Na tela, "grupo" é o conjunto de canais e "quem vê" é o grupo do AD. Nunca usar "grupo" para os dois.
 - Canal com grupo_leitura próprio restringe mais: a pessoa precisa passar pela categoria **e** pelo canal.

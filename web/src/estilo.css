@@ -252,9 +252,10 @@ fieldset { border: 1px solid var(--linha); border-radius: var(--raio); margin: 8
 .casca[data-nav='false'] { --col-nav: 0px; }
 .casca[data-nav='false'] > .nav, .casca[data-ctx='false'] > .contexto { display: none; }
 .nav { grid-area: nav; position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--navegacao); }
-.leitura { grid-area: leitura; overflow: auto; min-width: 0; background: var(--leitura); }
+/* `relative`: sem ele, o que é `absolute` lá dentro (.so-leitor) escapa da rolagem e estica a página. */
+.leitura { grid-area: leitura; position: relative; overflow: auto; min-width: 0; background: var(--leitura); }
 .leitura:focus { outline: none; }
-.contexto { grid-area: contexto; overflow: auto; min-height: 0; background: var(--leitura); border-left: 1px solid var(--linha); padding: 16px; }
+.contexto { grid-area: contexto; position: relative; overflow: auto; min-height: 0; background: var(--leitura); border-left: 1px solid var(--linha); padding: 16px; }
 .painel { grid-area: painel; position: relative; height: var(--alt-painel); max-height: 60vh; min-height: 200px; display: flex; flex-direction: column; background: var(--painel); border-top: 1px solid var(--linha); }
 .divisor { position: absolute; z-index: 5; touch-action: none; }
 .divisor:hover, .divisor:focus-visible, .divisor:active { background: var(--destaque); outline: none; }

@@ -19,10 +19,11 @@ const SEM_GERENTE: &str = "WITH p AS (SELECT id FROM usuarios WHERE ativo AND NO
     com_canal AS MATERIALIZED (
       SELECT DISTINCT canal_id FROM canais_dos(ARRAY(SELECT id FROM p)) WHERE nivel = 3)
     SELECT 'categoria:' || g.id FROM categorias g
-    WHERE g.espaco = 'humano' AND g.arquivada_em IS NULL AND NOT EXISTS (
+    WHERE g.espaco = 'humano' AND g.arquivada_em IS NULL AND g.apagada_em IS NULL
+      AND g.pai_id IS NULL AND NOT EXISTS (
       SELECT FROM com_grupo n WHERE n.categoria_id = g.id)
     UNION ALL SELECT 'canal:' || x.id FROM canais x
-    WHERE x.lista_propria AND x.arquivado_em IS NULL AND NOT EXISTS (
+    WHERE x.lista_propria AND x.arquivado_em IS NULL AND NOT canal_apagado(x.id) AND NOT EXISTS (
       SELECT FROM com_canal n WHERE n.canal_id = x.id)";
 
 pub struct Mudanca {

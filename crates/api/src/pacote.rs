@@ -185,7 +185,8 @@ pub(crate) async fn exportar(
     let pool = &estado.cfg.pool;
     let (categoria, nome_grupo, grupo_restrito): (i64, String, bool) = sqlx::query_as(
         "SELECT id, nome, quem_ve(id, NULL) IS NOT NULL FROM categorias
-         WHERE espaco = 'humano' AND arquivada_em IS NULL AND lower(nome) = lower($1)",
+         WHERE espaco = 'humano' AND arquivada_em IS NULL AND apagada_em IS NULL
+           AND lower(nome) = lower($1)",
     )
     .bind(grupo)
     .fetch_optional(pool)
@@ -608,7 +609,7 @@ pub(crate) async fn importar(
     let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
     let grupo: Option<(i64, Option<String>, bool)> = sqlx::query_as(
         "SELECT id, quem_ve(id, NULL), arquivada_em IS NOT NULL FROM categorias
-         WHERE espaco = $2 AND lower(nome) = lower($1)",
+         WHERE espaco = $2 AND apagada_em IS NULL AND lower(nome) = lower($1)",
     )
     .bind(&manifesto.grupo)
     .bind(espaco)
@@ -630,7 +631,7 @@ pub(crate) async fn importar(
     let no_outro: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM origens o JOIN documentos d ON d.id = o.documento_id
          JOIN canais c ON c.id = d.canal_id JOIN categorias g ON g.id = c.categoria_id
-         WHERE o.pacote = $1 AND g.espaco <> $2)",
+         WHERE o.pacote = $1 AND g.espaco <> $2 AND g.apagada_em IS NULL)",
     )
     .bind(&manifesto.nome)
     .bind(espaco)
@@ -644,16 +645,25 @@ pub(crate) async fn importar(
     }
 
     // O resumo do texto não muda quando trocam só o arquivo de imagem.
-    let existentes: Vec<(String, Option<String>, Vec<u8>, bool)> = sqlx::query_as(
-        "SELECT a.id, o.caminho, a.sha256, a.apagado_em IS NULL
-         FROM anexos a LEFT JOIN origens o ON o.documento_id = a.documento_id AND o.pacote = $1
+    type Existente = (String, Option<String>, Vec<u8>, bool, bool);
+    let existentes: Vec<Existente> = sqlx::query_as(
+        "SELECT a.id, o.caminho, a.sha256, a.apagado_em IS NULL,
+                coalesce(canal_apagado(d.canal_id), false)
+         FROM anexos a LEFT JOIN documentos d ON d.id = a.documento_id
+         LEFT JOIN origens o ON o.documento_id = a.documento_id AND o.pacote = $1
          WHERE a.id = ANY($2) FOR UPDATE OF a",
     )
     .bind(&manifesto.nome)
     .bind(imagens.keys().collect::<Vec<_>>())
     .fetch_all(&mut *m.tx)
     .await?;
-    for (id, origem, hash, ativa) in existentes {
+    for (id, origem, hash, ativa, no_apagado) in existentes {
+        if no_apagado {
+            return Err(
+                "há imagem deste pacote num grupo apagado; restaure o grupo antes (docs/canais.md)"
+                    .into(),
+            );
+        }
         let Some((pagina, _, esperado)) = imagens.remove(&id) else {
             return Err("origem de imagem ambígua".into());
         };
@@ -669,7 +679,10 @@ pub(crate) async fn importar(
     let mut descritas = Vec::new();
     for e in &entradas {
         let origem: Option<(i64, String, Option<String>)> = sqlx::query_as(
-            "SELECT documento_id, hash, revisar_em FROM origens WHERE pacote = $1 AND caminho = $2",
+            // Página de grupo apagado não conta: entra de novo.
+            "SELECT o.documento_id, o.hash, o.revisar_em FROM origens o
+             JOIN documentos d ON d.id = o.documento_id
+             WHERE o.pacote = $1 AND o.caminho = $2 AND NOT canal_apagado(d.canal_id)",
         )
         .bind(&manifesto.nome)
         .bind(&e.caminho)
@@ -795,14 +808,15 @@ pub(crate) async fn importar(
         // Como na tela: grupo da IA não tem lista.
         None if espaco == "ia" => {
             canais::validar(&manifesto.grupo, None)?;
-            canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, espaco).await?
+            canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, espaco, None).await?
         }
         None => {
             let quem = quem_ve
                 .ok_or("grupo novo: diga quem vê com --quem-ve todos ou --quem-ve \"<grupo>\"")?;
             canais::validar(&manifesto.grupo, quem)?;
             let id =
-                canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, "humano").await?;
+                canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, "humano", None)
+                    .await?;
             canais::grupo_novo(estado, &mut m, id, quem).await?;
             id
         }

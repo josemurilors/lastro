@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type MouseEvent, useContext, useEffect, useRef, useState } from 'react'
 import type { Alvo } from './admin'
 import { api, type Canal, type Categoria, type Espaco, type Item } from './api'
-import { enderecoDo } from './canais'
+import { emArvore, enderecoDo, nomeDoGrupo, paiDe } from './canais'
 import { Dialogo, Link, useDados } from './comum'
 import { App } from './contexto'
 import { Cadeado, Icone } from './icones'
@@ -12,8 +12,7 @@ export const ESPACOS: Record<Espaco, string> = { humano: 'Humanos', ia: 'IA' }
 const MAXIMO = 50
 
 export const visiveis = (categorias: Categoria[], espaco: Espaco) =>
-  categorias
-    .filter((g) => g.espaco === espaco && (!g.arquivada_em || g.nivel >= 3))
+  emArvore(categorias.filter((g) => g.espaco === espaco && (!g.arquivada_em || g.nivel >= 3)))
     .map((g) => ({ ...g, canais: g.canais.filter((c) => !c.arquivado_em || c.nivel >= 3) }))
 
 let mostrado = ''
@@ -86,6 +85,53 @@ export function Arvore({ canalAtual }: { canalAtual?: number }) {
   )
   const nivel = (n: number) => ({ '--nivel': n }) as React.CSSProperties
 
+  /** Um grupo, com os subgrupos antes dos canais. */
+  const grupo = (g: Categoria, n: number): React.ReactNode => (
+    <li key={g.id} role="none">
+      <span role="treeitem" data-k={`g${g.id}`} aria-expanded={aberto(`g${g.id}`)} style={nivel(n)} onClick={() => alternar(`g${g.id}`)}>
+        {seta}
+        <span className="rotulo">{g.nome}</span>
+        {g.grupo_leitura && <Cadeado />}
+      </span>
+      {aberto(`g${g.id}`) && (
+        <ul role="group">
+          {visiveis(categorias, g.espaco).filter((s) => s.pai_id === g.id).map((s) => grupo(s, n + 1))}
+          {g.canais.map((c) => {
+            const k = `c${c.id}`
+            const abrir = (e: MouseEvent) => {
+              // A seta só abre e fecha; o nome abre o índice e mostra as páginas.
+              if ((e.target as Element).closest('.seta')) {
+                e.preventDefault()
+                alternar(k)
+              } else alternar(k, true)
+            }
+            return (
+              <li key={c.id} role="none">
+                <Link
+                  para={enderecoDo(c)}
+                  role="treeitem"
+                  data-k={k}
+                  aria-expanded={aberto(k)}
+                  aria-current={c.id !== canalAtual ? undefined : caminho.startsWith('/canais/') ? 'page' : 'location'}
+                  style={nivel(n + 1)}
+                  onClick={abrir}
+                >
+                  {seta}
+                  {c.restrito && <Cadeado />}
+                  <span className="rotulo">
+                    {c.nome}
+                    {c.arquivado_em && ' (arquivado)'}
+                  </span>
+                </Link>
+                {aberto(k) && <Paginas canal={c} nivel={n + 3} />}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </li>
+  )
+
   return (
     <ul
       className="arvore"
@@ -104,50 +150,7 @@ export function Arvore({ canalAtual }: { canalAtual?: number }) {
           </span>
           {aberto(espaco) && (
             <ul role="group">
-              {visiveis(categorias, espaco).map((g) => (
-                <li key={g.id} role="none">
-                  <span role="treeitem" data-k={`g${g.id}`} aria-expanded={aberto(`g${g.id}`)} style={nivel(1)} onClick={() => alternar(`g${g.id}`)}>
-                    {seta}
-                    <span className="rotulo">{g.nome}</span>
-                    {g.grupo_leitura && <Cadeado />}
-                  </span>
-                  {aberto(`g${g.id}`) && (
-                    <ul role="group">
-                      {g.canais.map((c) => {
-                        const k = `c${c.id}`
-                        const abrir = (e: MouseEvent) => {
-                          // A seta só abre e fecha; o nome abre o índice e mostra as páginas.
-                          if ((e.target as Element).closest('.seta')) {
-                            e.preventDefault()
-                            alternar(k)
-                          } else alternar(k, true)
-                        }
-                        return (
-                          <li key={c.id} role="none">
-                            <Link
-                              para={enderecoDo(c)}
-                              role="treeitem"
-                              data-k={k}
-                              aria-expanded={aberto(k)}
-                              aria-current={c.id !== canalAtual ? undefined : caminho.startsWith('/canais/') ? 'page' : 'location'}
-                              style={nivel(2)}
-                              onClick={abrir}
-                            >
-                              {seta}
-                              {c.restrito && <Cadeado />}
-                              <span className="rotulo">
-                                {c.nome}
-                                {c.arquivado_em && ' (arquivado)'}
-                              </span>
-                            </Link>
-                            {aberto(k) && <Paginas canal={c} />}
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
-                </li>
-              ))}
+              {visiveis(categorias, espaco).filter((g, _, todos) => !paiDe(todos, g)).map((g) => grupo(g, 1))}
               {!visiveis(categorias, espaco).length && <li role="none" className="vazio-ramo">Nenhum grupo ainda.</li>}
             </ul>
           )}
@@ -158,7 +161,7 @@ export function Arvore({ canalAtual }: { canalAtual?: number }) {
 }
 
 /** As páginas de um canal, buscadas só quando ele abre. */
-function Paginas({ canal }: { canal: Canal }) {
+function Paginas({ canal, nivel }: { canal: Canal; nivel: number }) {
   const { versao } = useContext(App)
   const { caminho } = useRota()
   const { dados } = useDados(() => api<{ itens: Item[] }>('GET', `/documentos?canal=${canal.id}`), `${canal.id} ${versao}`)
@@ -174,7 +177,7 @@ function Paginas({ canal }: { canal: Canal }) {
             para={`/documentos/${d.id}`}
             role="treeitem"
             data-k={`d${d.id}`}
-            style={{ '--nivel': 4 } as React.CSSProperties}
+            style={{ '--nivel': nivel } as React.CSSProperties}
             aria-current={caminho.split(/[?]/)[0].split('/')[2] === String(d.id) && caminho.startsWith('/documentos/') ? 'page' : undefined}
           >
             <span className="rotulo">{d.titulo}</span>
@@ -183,7 +186,7 @@ function Paginas({ canal }: { canal: Canal }) {
       ))}
       {itens.length > MAXIMO && (
         <li role="none">
-          <Link para={enderecoDo(canal)} role="treeitem" data-k={`v${canal.id}`} style={{ '--nivel': 4 } as React.CSSProperties}>
+          <Link para={enderecoDo(canal)} role="treeitem" data-k={`v${canal.id}`} style={{ '--nivel': nivel } as React.CSSProperties}>
             <span className="rotulo">Ver todas</span>
           </Link>
         </li>
@@ -212,9 +215,13 @@ export function Organizar({ fechar, administrar }: { fechar: () => void; adminis
               <ul>
                 {grupos.map((g) => (
                   <li key={g.id}>
-                    <span>{g.nome}</span>
+                    <span>{nomeDoGrupo(categorias, g)}{g.arquivada_em && ' (arquivado)'}</span>
                     <button type="button" onClick={() => abrir({ novo: 'canal', grupo: g })} aria-label={`Novo canal em ${g.nome}`}>+ canal</button>
+                    {!g.pai_id && !g.arquivada_em && (
+                      <button type="button" onClick={() => abrir({ novo: 'grupo', pai: g, espaco })} aria-label={`Novo subgrupo em ${g.nome}`}>+ subgrupo</button>
+                    )}
                     <button type="button" onClick={() => abrir({ grupo: g })} aria-label={`Editar o grupo ${g.nome}`}>Editar</button>
+                    <button type="button" onClick={() => abrir({ grupo: g, apagar: true })} aria-label={`Apagar o grupo ${g.nome}`}>Apagar</button>
                   </li>
                 ))}
               </ul>

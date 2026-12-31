@@ -272,6 +272,13 @@ async fn ia_so_le_os_humanos_com_a_chave_e_nunca_escreve_neles() {
             }
         }
     }
+    // A varredura de todas as rotas gasta o limite por minuto do token: daqui em diante, outro.
+    let (_, ia) = token(
+        &a,
+        &admin,
+        json!({ "nome": "ajudante de depois", "quem": "ia" }),
+    )
+    .await;
     let ver = |id: i64| format!("/documentos/{id}");
     assert_eq!(ia.status("GET", &ver(aberto), Value::Null).await, 404);
     assert_eq!(ia.status("POST", "/documentos", pagina(1, "n")).await, 404);
@@ -413,6 +420,18 @@ async fn ia_organiza_o_proprio_espaco_dentro_dos_limites() {
     assert_eq!(ia.status("POST", "/categorias", grupo).await, 429);
     let outro = json!({ "categoria_id": grupo_admin, "nome": "zebra", "grupo_leitura": null });
     assert_eq!(ia.status("POST", "/canais", outro).await, 429);
+    // Grupo apagado não conta.
+    for (apagar, esperado) in [(true, 201), (false, 429)] {
+        sqlx::query("UPDATE categorias SET apagada_em = CASE WHEN $1 THEN now() END WHERE criado_por = $2 AND nome <> 'Zebra'")
+            .bind(apagar)
+            .bind(id_ia)
+            .execute(&a.raiz)
+            .await
+            .unwrap();
+        let nome = if apagar { "Zebra" } else { "Quilha" };
+        let grupo = json!({ "nome": nome, "espaco": "ia", "grupo_leitura": null });
+        assert_eq!(ia.status("POST", "/categorias", grupo).await, esperado);
+    }
     assert_eq!(
         admin
             .status("PUT", &rota, json!({ "limite_escritas": 0 }))

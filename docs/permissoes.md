@@ -46,6 +46,8 @@ Poderes, em lista fixa no código:
 - Mover informação para onde mais gente vê pede confirmação com quem passa a ver, e avisa que as **revisões antigas vão junto**. Entre IA e Humano vale também `docs/espacos.md`.
 - O espaço IA não usa esta lista: quem entra é quem tem `espaco_ia`.
 
+Subgrupo não tem lista própria: vale sempre a do grupo de cima, inteira (o banco recusa linha em `acessos` para subgrupo). `GET /categorias/{id}/acessos` devolve a do grupo de cima; `PUT` é recusado. Canal de subgrupo pode ter lista própria, como qualquer canal. Grupo apagado não dá nível a ninguém ([canais](canais.md)).
+
 ## Senhas
 - Cada segredo tem a lista de quem revela: pessoas ou equipes. É preciso estar nela **e** ter Ver no canal onde o segredo nasceu.
 - Escrever num canal não dá direito de revelar.

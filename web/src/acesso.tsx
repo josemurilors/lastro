@@ -1,6 +1,7 @@
 import { useContext, useState } from 'react'
 import { api, type Categoria, type Canal, type Autor } from './api'
 import { Dialogo, nome, Situacao, useDados } from './comum'
+import { paiDe } from './canais'
 import { App } from './contexto'
 import { NIVEIS, Salvar, useGravar } from './gravar'
 
@@ -14,7 +15,10 @@ type Pessoa = Autor & { id: number }
 const chave = (l: Linha) => (l.todos ? 't' : l.usuario ? `p${l.usuario}` : `e${l.equipe}`)
 
 export function QuemAcessa({ lugar, verGrupo, fechar }: { lugar: Lugar; verGrupo: () => void; fechar: () => void }) {
-  const { grupo, canal } = lugar
+  const { categorias } = useContext(App)
+  const { canal } = lugar
+  // O acesso do subgrupo é o do grupo de cima.
+  const grupo = paiDe(categorias, lugar.grupo) ?? lugar.grupo
   const rota = canal ? `/canais/${canal.id}/acessos` : `/categorias/${grupo.id}/acessos`
   const lista = useDados(() => api<Lista>('GET', rota), rota)
   const pessoas = useDados(() => api<{ itens: Pessoa[] }>('GET', '/usuarios'), '')
@@ -23,7 +27,7 @@ export function QuemAcessa({ lugar, verGrupo, fechar }: { lugar: Lugar; verGrupo
   return (
     <Dialogo titulo={titulo} fechar={fechar}>
       {lista.dados && pessoas.dados && equipes.dados ? (
-        <Formulario key={rota} lugar={lugar} verGrupo={verGrupo} rota={rota} inicial={lista.dados} pessoas={pessoas.dados.itens.filter((p) => p.ativo)} equipes={equipes.dados.itens} fechar={fechar} />
+        <Formulario key={rota} lugar={{ grupo, canal }} verGrupo={verGrupo} rota={rota} inicial={lista.dados} pessoas={pessoas.dados.itens.filter((p) => p.ativo)} equipes={equipes.dados.itens} fechar={fechar} />
       ) : (
         <Situacao dados={undefined} erro={lista.erro ?? pessoas.erro ?? equipes.erro} repetir={() => (lista.recarregar(), pessoas.recarregar(), equipes.recarregar())} />
       )}

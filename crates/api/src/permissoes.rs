@@ -283,11 +283,13 @@ type Efeito = (i64, String, String, i32);
 /// Sem ele, abrir para todos numa instalação sem outras contas passaria sem aviso.
 const DE_TODOS: &str = "SELECT 0::bigint, 'canal', c.id::text,
     (CASE WHEN c.lista_propria THEN least(g.nivel, x.nivel) ELSE g.nivel END)::int
-  FROM canais c JOIN acessos g ON g.categoria_id = c.categoria_id AND g.todos
+  FROM canais c JOIN categorias k ON k.id = c.categoria_id AND k.apagada_em IS NULL
+  JOIN acessos g ON g.categoria_id = coalesce(k.pai_id, k.id) AND g.todos
   LEFT JOIN acessos x ON x.canal_id = c.id AND x.todos
   WHERE NOT c.lista_propria OR x.nivel IS NOT NULL
-  UNION ALL SELECT 0, 'grupo', categoria_id::text, nivel::int FROM acessos
-  WHERE todos AND categoria_id IS NOT NULL";
+  UNION ALL SELECT 0, 'grupo', k.id::text, a.nivel::int FROM categorias k
+  JOIN acessos a ON a.categoria_id = coalesce(k.pai_id, k.id) AND a.todos
+  WHERE k.apagada_em IS NULL";
 
 /// Deixa a transação descartável no pior caso: responsável de equipe conta como membro, porque
 /// pode se incluir quando quiser, e conferência do AD vencida conta como em dia, porque volta.
@@ -425,11 +427,14 @@ pub(crate) async fn previa(
 async fn alcance(m: &mut Mudanca, equipe: i64) -> Result<(Vec<Value>, bool, String), Erro> {
     let linhas: Vec<(String, String, String, i32)> = sqlx::query_as(
         "SELECT 'grupo', g.id::text, g.nome, a.nivel::int FROM acessos a
-           JOIN categorias g ON g.id = a.categoria_id WHERE a.equipe_id = $1
+           JOIN categorias g ON coalesce(g.pai_id, g.id) = a.categoria_id
+           WHERE a.equipe_id = $1 AND g.apagada_em IS NULL
          UNION ALL SELECT 'canal', c.id::text, '#' || c.nome, a.nivel::int FROM acessos a
-           JOIN canais c ON c.id = a.canal_id WHERE a.equipe_id = $1
+           JOIN canais c ON c.id = a.canal_id
+           WHERE a.equipe_id = $1 AND NOT canal_apagado(c.id)
          UNION ALL SELECT 'segredo', s.id, s.rotulo, 1 FROM reveladores r
-           JOIN segredos s ON s.id = r.segredo_id WHERE r.equipe_id = $1
+           JOIN segredos s ON s.id = r.segredo_id
+           WHERE r.equipe_id = $1 AND NOT canal_apagado(s.canal_id)
          UNION ALL SELECT 'papel', p.id::text, p.nome, 1 FROM atribuicoes t
            JOIN papeis p ON p.id = t.papel_id WHERE t.equipe_id = $1
          ORDER BY 1, 2",
@@ -476,8 +481,9 @@ pub(crate) async fn listas_ia(conexao: &mut PgConnection) -> Result<Vec<(i64, St
                           WHEN a.equipe_id IS NOT NULL THEN 'equipe:' || a.equipe_id
                           ELSE 'pessoa:' || a.usuario_id END
          FROM ia_canais i JOIN canais c ON c.id = i.canal_id
+         JOIN categorias g ON g.id = c.categoria_id AND g.apagada_em IS NULL
          JOIN acessos a ON (c.lista_propria AND a.canal_id = c.id)
-                       OR (NOT c.lista_propria AND a.categoria_id = c.categoria_id)
+                       OR (NOT c.lista_propria AND a.categoria_id = coalesce(g.pai_id, g.id))
          WHERE a.nivel > 0",
     )
     .fetch_all(conexao)
@@ -1039,7 +1045,7 @@ pub async fn apagar_equipe(
     .ok_or(Erro::NaoEncontrado)?;
     if usada {
         return Err(Erro::Invalido(
-            "a equipe é usada em acesso, senha ou papel; tire antes",
+            "a equipe é usada em acesso, senha ou papel, talvez num grupo apagado; tire antes",
         ));
     }
     for sql in [
@@ -1236,7 +1242,8 @@ async fn lista(conexao: &mut PgConnection, alvo: Alvo) -> Result<Value, Erro> {
                ORDER BY a.todos DESC, a.equipe_id, a.usuario_id), '[]')
              FROM acessos a LEFT JOIN equipes e ON e.id = a.equipe_id
              LEFT JOIN usuarios u ON u.id = a.usuario_id
-             WHERE a.categoria_id = $1 OR a.canal_id = $2))",
+             WHERE a.categoria_id = coalesce((SELECT pai_id FROM categorias WHERE id = $1), $1)
+                OR a.canal_id = $2))",
     )
     .bind(grupo)
     .bind(canal)
@@ -1305,6 +1312,17 @@ async fn mudar_lista(estado: &Estado, eu: &Autenticado, alvo: Alvo, l: Lista) ->
     }
     let mut m = Mudanca::permissao(estado, eu).await?;
     exigir_gerencia(&m.ator, alvo)?;
+    let subgrupo: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM categorias WHERE id = $1 AND pai_id IS NOT NULL)",
+    )
+    .bind(grupo)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if subgrupo {
+        return Err(Erro::Invalido(
+            "o acesso do subgrupo é o do grupo de cima: mude lá",
+        ));
+    }
     let da_ia: bool = sqlx::query_scalar(
         "SELECT g.espaco = 'ia' FROM categorias g LEFT JOIN canais c ON c.categoria_id = g.id
          WHERE g.id = $1 OR c.id = $2 LIMIT 1",
@@ -1390,7 +1408,7 @@ pub async fn mudar_acessos_do_canal(
 const REVELADORES: &str = "SELECT jsonb_build_object('responsavel', s.responsavel_id,
     'usuarios', ARRAY(SELECT usuario_id FROM reveladores WHERE segredo_id = s.id AND usuario_id IS NOT NULL ORDER BY 1),
     'equipes', ARRAY(SELECT equipe_id FROM reveladores WHERE segredo_id = s.id AND equipe_id IS NOT NULL ORDER BY 1))
-  FROM segredos s WHERE s.id = $1";
+  FROM segredos s WHERE s.id = $1 AND NOT canal_apagado(s.canal_id)";
 
 /// A lista de quem revela: para quem responde pelo segredo, o Administrador ou quem está nela.
 pub async fn reveladores(

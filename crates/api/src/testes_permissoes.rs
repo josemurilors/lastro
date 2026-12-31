@@ -644,3 +644,234 @@ async fn refazer_senha_derruba_e_avisa() {
 
 #[path = "testes_seguranca.rs"]
 mod seguranca;
+
+async fn subgrupo(quem: &Cliente, pai: i64, nome: &str) -> i64 {
+    let corpo = json!({ "pai_id": pai, "nome": nome, "grupo_leitura": null });
+    criar(quem, "/categorias", corpo).await
+}
+
+async fn canal_em(quem: &Cliente, grupo: i64, nome: &str) -> i64 {
+    let corpo = json!({ "categoria_id": grupo, "nome": nome, "grupo_leitura": null });
+    criar(quem, "/canais", corpo).await
+}
+
+/// Os grupos que `quem` vê, como `id -> grupo`.
+async fn grupos(quem: &Cliente) -> std::collections::HashMap<i64, Value> {
+    let v = quem.get("/canais").await;
+    let lista = v["categorias"].as_array().unwrap().iter();
+    lista
+        .map(|g| (g["id"].as_i64().unwrap(), g.clone()))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn subgrupo_herda_o_acesso_e_arquiva_junto() {
+    let a = ambiente().await;
+    let e = emergencia(&a).await;
+    let (ana, c_ana) = conta(&a, &e, "ana-sub").await;
+    let (_, c_beto) = conta(&a, &e, "beto-sub").await;
+    let aberto = json!({ "nome": "Aberto", "grupo_leitura": null });
+    let aberto = criar(&e, "/categorias", aberto).await;
+    let fechado = json!({ "nome": "Fechado", "grupo_leitura": null });
+    let fechado = criar(&e, "/categorias", fechado).await;
+    let rota = format!("/categorias/{fechado}/acessos");
+    let so_ana = json!({ "itens": [{ "usuario": ana, "nivel": 3 }] });
+    gravar(&e, "PUT", &rota, so_ana).await;
+
+    let s_aberto = subgrupo(&e, aberto, "Sub aberto").await;
+    let s_fechado = subgrupo(&c_ana, fechado, "Sub fechado").await;
+    let canal = canal_em(&c_ana, s_fechado, "isca-sub").await;
+    let visto = grupos(&c_beto).await;
+    assert_eq!(visto[&s_aberto]["pai_id"], aberto);
+    assert!(!visto.contains_key(&s_fechado) && !visto.contains_key(&fechado));
+    let info = format!("/canais/{canal}/informacoes");
+    assert_eq!(c_beto.pedir("GET", &info, None).await.0, 404);
+    assert_eq!(grupos(&c_ana).await[&s_fechado]["nivel"], 3);
+    let do_pai = grupos(&c_ana).await[&fechado]["grupo_leitura"].clone();
+    assert_eq!(grupos(&c_ana).await[&s_fechado]["grupo_leitura"], do_pai);
+    let lista = e.get(&format!("/categorias/{s_fechado}/acessos")).await;
+    assert_eq!(lista["itens"][0]["usuario"], ana);
+
+    // Mudar a lista do pai muda o subgrupo.
+    let todos = json!({ "itens": [{ "todos": true, "nivel": 1 }, { "usuario": ana, "nivel": 3 }] });
+    gravar(&e, "PUT", &rota, todos).await;
+    assert_eq!(grupos(&c_beto).await[&s_fechado]["nivel"], 1);
+    assert_eq!(c_beto.pedir("GET", &info, None).await.0, 200);
+
+    // Recusas na API...
+    for corpo in [
+        json!({ "pai_id": s_fechado, "nome": "neto", "grupo_leitura": null }),
+        json!({ "pai_id": fechado, "espaco": "ia", "nome": "outro", "grupo_leitura": null }),
+        json!({ "pai_id": fechado, "nome": "com-lista", "grupo_leitura": "rede" }),
+    ] {
+        let (status, v) = aplicar(&e, "POST", "/categorias", corpo).await;
+        assert_eq!(status, 422, "{v}");
+    }
+    let itens = json!({ "itens": [{ "todos": true, "nivel": 2 }] });
+    let sub_rota = format!("/categorias/{s_fechado}/acessos");
+    assert_eq!(e.status("PUT", &sub_rota, itens).await, 422);
+    let corpo = json!({ "pai_id": aberto, "nome": "Sub fechado", "grupo_leitura": null });
+    let sub = format!("/categorias/{s_fechado}");
+    assert_eq!(e.status("PUT", &sub, corpo).await, 422);
+    // Quem não gerencia o pai não cria dentro; quem não o vê não sabe que existe.
+    let corpo = json!({ "pai_id": fechado, "nome": "x", "grupo_leitura": null });
+    assert_eq!(c_beto.status("POST", "/categorias", corpo).await, 403);
+
+    // ... e no banco.
+    for sql in [
+        format!("INSERT INTO categorias (nome, pai_id) VALUES ('neto', {s_fechado})"),
+        format!("INSERT INTO categorias (nome, pai_id, espaco) VALUES ('ia', {fechado}, 'ia')"),
+        format!("INSERT INTO acessos (categoria_id, todos, nivel) VALUES ({s_fechado}, true, 2)"),
+        format!("UPDATE categorias SET pai_id = {aberto} WHERE id = {s_fechado}"),
+        format!("UPDATE categorias SET pai_id = {aberto} WHERE id = {fechado}"),
+    ] {
+        let r = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .execute(&a.raiz)
+            .await;
+        assert!(r.is_err(), "{sql}");
+    }
+
+    // Cascata: o subgrupo arquivado antes continua arquivado depois da volta do pai.
+    let antes = subgrupo(&e, fechado, "Já arquivado").await;
+    let corpo = json!({ "nome": "Já arquivado", "grupo_leitura": null, "arquivada": true });
+    gravar(&e, "PUT", &format!("/categorias/{antes}"), corpo).await;
+    let quem = grupos(&e).await[&fechado]["grupo_leitura"].clone();
+    let mut pai = json!({ "nome": "Fechado", "grupo_leitura": quem, "arquivada": true });
+    let rota_pai = format!("/categorias/{fechado}");
+    gravar(&e, "PUT", &rota_pai, pai.clone()).await;
+    assert!(!grupos(&e).await[&s_fechado]["arquivada_em"].is_null());
+    let volta = json!({ "nome": "Sub fechado", "grupo_leitura": null });
+    assert_eq!(e.status("PUT", &sub, volta).await, 422);
+    let novo = json!({ "pai_id": fechado, "nome": "tarde", "grupo_leitura": null });
+    assert_eq!(e.status("POST", "/categorias", novo).await, 422);
+    pai["arquivada"] = false.into();
+    gravar(&e, "PUT", &rota_pai, pai).await;
+    let depois = grupos(&e).await;
+    assert!(depois[&s_fechado]["arquivada_em"].is_null());
+    assert!(!depois[&antes]["arquivada_em"].is_null());
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn grupo_apagado_some_para_todos() {
+    let a = ambiente().await;
+    let e = emergencia(&a).await;
+    let (ana, c_ana) = conta(&a, &e, "ana-del").await;
+    let (beto, c_beto) = conta(&a, &e, "beto-del").await;
+    let (aud, c_aud) = conta(&a, &e, "aud-del").await;
+    papel(&e, "Auditoria", &["auditoria"], &[aud], &[]).await;
+    let corpo = json!({ "nome": "Isca grupo", "grupo_leitura": null });
+    let grupo = criar(&e, "/categorias", corpo).await;
+    let rota = format!("/categorias/{grupo}/acessos");
+    let itens =
+        json!({ "itens": [{ "usuario": ana, "nivel": 3 }, { "usuario": beto, "nivel": 2 }] });
+    gravar(&e, "PUT", &rota, itens).await;
+    let sub = subgrupo(&c_ana, grupo, "Isca sub").await;
+    let canal = canal_em(&c_ana, sub, "isca-canal").await;
+    let corpo = json!({ "tipo": "registro", "canal_id": canal, "titulo": "isca titulo",
+        "conteudo": "isca\nSenha: ||Valor-isca-7777||", "resumo": "isca", "grupo_segredo": "equipe" });
+    let (status, v, _) = e.pedir("POST", "/documentos", Some(corpo)).await;
+    assert_eq!(status, 201, "{v}");
+    let doc = v["id"].as_i64().unwrap();
+    let segredo = v["segredos"][0]["id"].as_str().unwrap().to_string();
+
+    let apagar = format!("/categorias/{grupo}");
+    // 404 de quem não vê, 403 de quem não gerencia, 428 sem senha confirmada.
+    assert_eq!(c_aud.pedir("DELETE", &apagar, None).await.0, 404);
+    assert_eq!(c_beto.pedir("DELETE", &apagar, None).await.0, 403);
+    let sem_senha = Cliente::entrar(&a, "/sessao/local", "ana-del", SENHA)
+        .await
+        .unwrap();
+    assert_eq!(sem_senha.pedir("DELETE", &apagar, None).await.0, 428);
+    // Token não apaga, nem o da IA.
+    let admin = super::tokens::confirmado(&a).await;
+    let pedido = json!({ "nome": "apagador", "quem": "ia" });
+    let (_, ia) = super::tokens::token(&a, &admin, pedido).await;
+    let corpo = json!({ "nome": "Da IA", "espaco": "ia", "grupo_leitura": null });
+    let (status, v) = ia.pedir("POST", "/categorias", corpo).await;
+    assert_eq!(status, 201, "{v}");
+    let da_ia = format!("/categorias/{}", v["id"]);
+    assert_eq!(ia.pedir("DELETE", &da_ia, Value::Null).await.0, 403);
+    // Subgrupo de outra conta trava o arquivamento do grupo pela IA.
+    let id_ia = v["id"].as_i64().unwrap();
+    subgrupo(&e, id_ia, "De gente").await;
+    let corpo = json!({ "nome": "Da IA", "grupo_leitura": null, "arquivada": true });
+    assert_eq!(ia.pedir("PUT", &da_ia, corpo).await.0, 403);
+    // No espaço Humanos, o restrito não chega à IA pelo subgrupo; aberto o pai, chega.
+    assert_eq!(super::tokens::chaves(&admin, true, true, &[]).await, 204);
+    let info = format!("/canais/{canal}/informacoes");
+    assert_eq!(ia.pedir("GET", &info, Value::Null).await.0, 404);
+    let todos = json!({ "itens": [{ "todos": true, "nivel": 1 }, { "usuario": ana, "nivel": 3 }, { "usuario": beto, "nivel": 2 }] });
+    gravar(&e, "PUT", &rota, todos).await;
+    assert_eq!(ia.pedir("GET", &info, Value::Null).await.0, 200);
+    let restrito =
+        json!({ "itens": [{ "usuario": ana, "nivel": 3 }, { "usuario": beto, "nivel": 2 }] });
+    gravar(&e, "PUT", &rota, restrito).await;
+    assert_eq!(ia.pedir("GET", &info, Value::Null).await.0, 404);
+
+    // Canal com lista própria que quem pede não gerencia bloqueia, sem dizer qual.
+    let lista = format!("/canais/{canal}/acessos");
+    let so_beto = json!({ "itens": [{ "usuario": beto, "nivel": 3 }] });
+    gravar(&e, "PUT", &lista, so_beto).await;
+    let (status, v, _) = c_ana.pedir("DELETE", &apagar, None).await;
+    assert_eq!(status, 422, "{v}");
+    assert!(!v.to_string().contains("isca"), "{v}");
+    let herda = json!({ "propria": false, "itens": [] });
+    gravar(&e, "PUT", &lista, herda).await;
+
+    assert_eq!(c_ana.pedir("DELETE", &apagar, None).await.0, 204);
+    assert_eq!(c_ana.pedir("DELETE", &apagar, None).await.0, 404);
+    for quem in [&e, &c_ana] {
+        for rota in [
+            "/canais",
+            "/documentos",
+            "/documentos?q=isca",
+            "/feed",
+            "/segredos",
+            "/memoria/mapa",
+        ] {
+            let v = quem.get(rota).await.to_string().to_lowercase();
+            assert!(!v.contains("isca"), "{rota}: {v}");
+        }
+        for rota in [
+            format!("/documentos/{doc}"),
+            format!("/documentos/{doc}/revisoes"),
+            format!("/canais/{canal}/informacoes"),
+            format!("/categorias/{grupo}/acessos"),
+            format!("/categorias/{sub}/acessos"),
+            format!("/segredos/{segredo}/reveladores"),
+        ] {
+            assert_eq!(quem.pedir("GET", &rota, None).await.0, 404, "{rota}");
+        }
+        assert_eq!(quem.revelar(&segredo).await.0, 404);
+    }
+
+    // Auditoria: nome e contagens para a emergência e para quem via; nada para quem não via.
+    let achar = |v: Value| {
+        let itens = v["itens"].as_array().unwrap().clone();
+        itens.into_iter().find(|i| i["acao"] == "categoria.apagada")
+    };
+    let evento = achar(e.get("/auditoria").await).unwrap();
+    assert_eq!(evento["alvo"]["texto"], "Isca grupo");
+    assert_eq!(evento["frase"], "apagou o grupo de canais");
+    assert_eq!(
+        evento["detalhes"],
+        json!({ "nome": "Isca grupo", "subgrupos": 1, "canais": 1, "paginas": 1 })
+    );
+    assert_eq!(achar(c_aud.get("/auditoria").await), None);
+
+    // O nome fica livre, e nada foi removido do banco.
+    for corpo in [
+        json!({ "nome": "Isca grupo", "grupo_leitura": null }),
+        json!({ "nome": "Isca sub", "grupo_leitura": null }),
+    ] {
+        criar(&e, "/categorias", corpo).await;
+    }
+    let paginas: i64 = sqlx::query_scalar("SELECT count(*) FROM documentos WHERE canal_id = $1")
+        .bind(canal)
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap();
+    assert_eq!(paginas, 1);
+}

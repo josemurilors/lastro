@@ -99,6 +99,9 @@ async function capturar(p, tela, parada = true) {
     const sobra = await p.evaluate(() =>
       [document.documentElement, ...document.querySelectorAll('.leitura, .nav, .contexto, .painel, dialog[open]')]
         .filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName))
+    // Só as áreas rolam: algo que escapa delas estica a página e descola a navegação.
+    if (await p.evaluate(() => document.querySelector('.casca') && document.documentElement.scrollHeight > innerHeight + 1))
+      problemas.push(`a página inteira rola em ${tela} ${width}`)
     if (sobra.length) problemas.push(`rolagem lateral em ${tela} ${width}: ${sobra}`)
     await p.screenshot({ path: `${CAPTURAS}/${tela}-${width}.png` })
     // Com a barra de envio parada no meio, o axe mede só a fresta do controle que passa por baixo.
@@ -1121,6 +1124,27 @@ async function espacos(p) {
   await visivel(p.getByRole('link', { name: 'notas (IA)' }))
   await visivel(p.getByRole('region', { name: 'IA: não revisadas' }).getByRole('link', { name: nota }))
   passo('espaço IA: sem "quem vê", marca, busca e Início dizem que é da IA')
+
+  await organizar(p, 'Novo subgrupo em Rascunhos')
+  await campo(dialogo, 'Nome').fill('Antigos')
+  await botao(dialogo, 'Salvar').click()
+  await dialogo.waitFor({ state: 'detached' })
+  await visivel(no(p, 'Antigos'))
+  await organizar(p, 'Novo canal em Antigos')
+  await campo(dialogo, 'Nome').fill('sobras')
+  await botao(dialogo, 'Salvar').click()
+  await irAoCanal(p, 'sobras')
+  await visivel(centro(p).getByText('Rascunhos › Antigos'))
+  await publicar(p, 'Página longa', Array.from({ length: 80 }, (_, i) => `Linha ${i}\n\n\`\`\`\ncomando ${i}\n\`\`\``).join('\n\n'))
+  await capturar(p, 'ia-subgrupo-pagina-longa')
+  await organizar(p, 'Apagar o grupo Antigos')
+  await visivel(dialogo.getByText('Páginas, contando as arquivadas: 1'))
+  await capturar(p, 'apagar-grupo')
+  await botao(dialogo, 'Apagar grupo').click()
+  await confirmarSenha(p)
+  await no(p, 'Antigos').waitFor({ state: 'detached' })
+  await visivel(no(p, 'Rascunhos'))
+  passo('subgrupo: criar, usar e apagar; página longa não estica a tela')
 
   // Mover nos dois sentidos pede confirmação.
   await irAoCanal(p, 'notas')

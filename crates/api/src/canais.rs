@@ -127,7 +127,7 @@ pub async fn listar(
          SELECT coalesce(jsonb_agg(jsonb_build_object(
             'nivel', (SELECT nivel FROM ng WHERE ng.categoria_id = g.id),
             'id', g.id, 'nome', g.nome, 'espaco', g.espaco, 'ordem', g.ordem, 'grupo_leitura', quem_ve(g.id, NULL),
-            'arquivada_em', g.arquivada_em,
+            'arquivada_em', g.arquivada_em, 'pai_id', g.pai_id,
             'canais', (SELECT coalesce(jsonb_agg(jsonb_build_object(
                 'nivel', (SELECT nivel FROM nc WHERE nc.canal_id = c.id),
                 'id', c.id, 'nome', c.nome, 'ordem', c.ordem,
@@ -179,12 +179,12 @@ async fn conferir_ia(
     if !m.ator.agente {
         return Ok(());
     }
-    let (limite, visiveis) = match tabela {
-        "categorias" => ("limite_grupos", &m.ator.categorias),
-        _ => ("limite_canais", &m.ator.canais),
+    let (limite, visiveis, vivo) = match tabela {
+        "categorias" => ("limite_grupos", &m.ator.categorias, "apagada_em IS NULL"),
+        _ => ("limite_canais", &m.ator.canais, "NOT canal_apagado(id)"),
     };
     let cheio: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT (SELECT count(*) FROM {tabela} WHERE criado_por = $1) >= {limite}
+        "SELECT (SELECT count(*) FROM {tabela} WHERE criado_por = $1 AND {vivo}) >= {limite}
          FROM agentes WHERE usuario_id = $1"
     )))
     .bind(m.ator.usuario)
@@ -215,6 +215,8 @@ pub struct Categoria {
     nome: String,
     /// `humano` (padrão) ou `ia`. Não muda depois de criado.
     espaco: Option<String>,
+    /// O grupo de cima. Não muda depois de criado.
+    pai_id: Option<i64>,
     #[serde(default)]
     ordem: i32,
     #[serde(deserialize_with = "explicito")]
@@ -234,18 +236,24 @@ pub(crate) async fn inserir_categoria(
     ordem: i32,
     autor: i64,
     espaco: &str,
+    pai: Option<i64>,
 ) -> Result<i64, Erro> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO categorias (nome, ordem, criado_por, espaco) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO categorias (nome, ordem, criado_por, espaco, pai_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(nome)
     .bind(ordem)
     .bind(autor)
     .bind(espaco)
+    .bind(pai)
     .fetch_one(&mut *conexao)
     .await
     .map_err(repetido)?;
-    let detalhes = json!({ "nome": nome, "espaco": espaco });
+    let mut detalhes = json!({ "nome": nome, "espaco": espaco });
+    if let Some(pai) = pai {
+        detalhes["pai"] = pai.into();
+    }
     let objeto = format!("categoria:{id}");
     auditar(conexao, autor, "categoria.criada", &objeto, detalhes).await?;
     Ok(id)
@@ -286,6 +294,9 @@ pub async fn criar_categoria(
     eu: Autenticado,
     Corpo(c): Corpo<Categoria>,
 ) -> Result<(StatusCode, Json<Value>), Erro> {
+    if let Some(pai) = c.pai_id {
+        return criar_subgrupo(&estado, &eu, pai, &c).await;
+    }
     let espaco = c.espaco.as_deref().unwrap_or("humano");
     exigir_criacao(&Visao::de(&estado, &eu.sessao).await?, espaco)?;
     validar(&c.nome, c.grupo_leitura.as_deref())?;
@@ -300,7 +311,7 @@ pub async fn criar_categoria(
         Some(_) => Some(fotografar(&mut m.tx).await?),
         None => None,
     };
-    let id = inserir_categoria(&mut m.tx, &c.nome, c.ordem, m.ator.usuario, espaco).await?;
+    let id = inserir_categoria(&mut m.tx, &c.nome, c.ordem, m.ator.usuario, espaco, None).await?;
     if espaco == "humano" {
         // Restringir um grupo novo também é mudar permissão.
         if c.grupo_leitura.is_some() && !eu.sessao.confirmado() {
@@ -322,6 +333,89 @@ pub async fn criar_categoria(
     crate::tokens::registrar_escrita(&mut m.tx, &eu.sessao, &format!("categoria:{id}")).await?;
     m.tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// Subgrupo: pede Gerenciar no grupo de cima, herda espaço e acesso, e não tem lista própria.
+async fn criar_subgrupo(
+    estado: &Estado,
+    eu: &Autenticado,
+    pai: i64,
+    c: &Categoria,
+) -> Result<(StatusCode, Json<Value>), Erro> {
+    validar(&c.nome, None)?;
+    if c.grupo_leitura.is_some() {
+        return Err(Erro::Invalido("o acesso do subgrupo é o do grupo de cima"));
+    }
+    let mut m = Mudanca::abrir(estado, eu).await?;
+    exigir_gerencia(&m.ator.categorias, &m.ator.gerencia_grupos, pai)?;
+    let (espaco, subgrupo, arquivado): (String, bool, bool) = sqlx::query_as(
+        "SELECT espaco, pai_id IS NOT NULL, arquivada_em IS NOT NULL FROM categorias WHERE id = $1",
+    )
+    .bind(pai)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if c.espaco.as_ref().is_some_and(|pedido| *pedido != espaco) {
+        return Err(Erro::Invalido("o subgrupo fica no espaço do grupo de cima"));
+    }
+    if subgrupo {
+        return Err(Erro::Invalido("subgrupo não tem subgrupo"));
+    }
+    if arquivado {
+        return Err(Erro::Invalido("o grupo de cima está arquivado"));
+    }
+    conferir_ia(&mut m, "categorias", &c.nome, c.mesmo_assim).await?;
+    let autor = m.ator.usuario;
+    let id = inserir_categoria(&mut m.tx, &c.nome, c.ordem, autor, &espaco, Some(pai)).await?;
+    m.conferir_travas().await?;
+    crate::tokens::registrar_escrita(&mut m.tx, &eu.sessao, &format!("categoria:{id}")).await?;
+    m.tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// Apaga o grupo e os subgrupos. É lógico: tudo fica no banco e some para todos.
+pub async fn apagar_categoria(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, Erro> {
+    let mut m = Mudanca::abrir(&estado, &eu).await?;
+    exigir_gerencia(&m.ator.categorias, &m.ator.gerencia_grupos, id)?;
+    // A IA não apaga (docs/espacos.md).
+    if m.ator.agente {
+        return Err(Erro::Proibido);
+    }
+    if !eu.sessao.confirmado() {
+        return Err(Erro::ConfirmarSenha);
+    }
+    m.exigir_ad().await?;
+    let (nome, subgrupos, canais, paginas, alheio): (String, i64, i64, i64, bool) = sqlx::query_as(
+        "WITH g AS (SELECT id FROM categorias WHERE (id = $1 OR pai_id = $1) AND apagada_em IS NULL),
+              c AS (SELECT id FROM canais WHERE categoria_id IN (SELECT id FROM g))
+         SELECT (SELECT nome FROM categorias WHERE id = $1), (SELECT count(*) - 1 FROM g),
+           (SELECT count(*) FROM c),
+           (SELECT count(*) FROM documentos WHERE canal_id IN (SELECT id FROM c)),
+           EXISTS (SELECT FROM c WHERE id <> ALL($2))",
+    )
+    .bind(id)
+    .bind(&m.ator.gerencia)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if alheio {
+        return Err(Erro::Invalido("há canal neste grupo que você não gerencia"));
+    }
+    sqlx::query(
+        "UPDATE categorias SET apagada_em = now(), apagada_por = $2
+         WHERE (id = $1 OR pai_id = $1) AND apagada_em IS NULL",
+    )
+    .bind(id)
+    .bind(m.ator.usuario)
+    .execute(&mut *m.tx)
+    .await?;
+    let detalhes =
+        json!({ "nome": nome, "subgrupos": subgrupos, "canais": canais, "paginas": paginas });
+    m.fechar("categoria.apagada", format!("categoria:{id}"), detalhes)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Lista de um grupo recém-criado: quem lê, e Gerenciar para quem criou.
@@ -358,8 +452,25 @@ pub async fn alterar_categoria(
         return Err(Erro::Invalido("o espaço de um grupo não muda"));
     }
     sem_quem_ve(&espaco, c.grupo_leitura.as_deref())?;
+    let (pai, pai_arquivado): (Option<i64>, bool) = sqlx::query_as(
+        "SELECT g.pai_id, p.arquivada_em IS NOT NULL
+         FROM categorias g LEFT JOIN categorias p ON p.id = g.pai_id WHERE g.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if c.pai_id.is_some() && c.pai_id != pai {
+        return Err(Erro::Invalido("o grupo de cima não muda"));
+    }
     let alvo = Alvo::Grupo(id);
-    let muda = espaco == "humano" && difere(&mut m, alvo, c.grupo_leitura.as_deref()).await?;
+    let mut muda = espaco == "humano" && difere(&mut m, alvo, c.grupo_leitura.as_deref()).await?;
+    // Subgrupo: `null` ou o herdado não mexem em nada.
+    if pai.is_some() {
+        if muda && c.grupo_leitura.is_some() {
+            return Err(Erro::Invalido("o acesso do subgrupo é o do grupo de cima"));
+        }
+        muda = false;
+    }
     let antes = match muda {
         true => {
             m.listas_ia = listas_ia(&mut m.tx).await?;
@@ -374,11 +485,26 @@ pub async fn alterar_categoria(
             .fetch_one(&mut *m.tx)
             .await?;
     if muda_arquivo {
-        let alheio = "SELECT EXISTS (SELECT FROM categorias g WHERE g.id = $1 AND g.criado_por IS DISTINCT FROM $2
-            UNION ALL SELECT FROM canais c WHERE c.categoria_id = $1 AND c.criado_por IS DISTINCT FROM $2
+        if !c.arquivada && pai_arquivado {
+            return Err(Erro::Invalido("o grupo de cima está arquivado"));
+        }
+        let alheio = "WITH g AS (SELECT id, criado_por FROM categorias
+                          WHERE (id = $1 OR pai_id = $1) AND apagada_em IS NULL)
+            SELECT EXISTS (SELECT FROM g WHERE g.criado_por IS DISTINCT FROM $2
+            UNION ALL SELECT FROM canais c JOIN g ON g.id = c.categoria_id WHERE c.criado_por IS DISTINCT FROM $2
             UNION ALL SELECT FROM documentos d JOIN canais c ON c.id = d.canal_id
-                      WHERE c.categoria_id = $1 AND d.criado_por <> $2)";
+                      JOIN g ON g.id = c.categoria_id WHERE d.criado_por <> $2)";
         m.ator.so_o_que_criou(&mut m.tx, alheio, id).await?;
+        // Os subgrupos vão junto; na volta, só os arquivados no mesmo instante. Antes do de cima.
+        sqlx::query(
+            "UPDATE categorias s SET arquivada_em = CASE WHEN $2 THEN now() END FROM categorias p
+             WHERE p.id = $1 AND s.pai_id = p.id AND s.apagada_em IS NULL
+               AND s.arquivada_em IS NOT DISTINCT FROM p.arquivada_em",
+        )
+        .bind(id)
+        .bind(c.arquivada)
+        .execute(&mut *m.tx)
+        .await?;
     }
     sqlx::query(
         "UPDATE categorias SET nome = $2, ordem = $3,

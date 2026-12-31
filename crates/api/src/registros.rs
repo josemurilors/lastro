@@ -73,6 +73,11 @@ const FRASES: &[(&str, &str, &str)] = &[
         "permissoes",
         "alterou o grupo de canais",
     ),
+    (
+        "categoria.apagada",
+        "permissoes",
+        "apagou o grupo de canais",
+    ),
     ("canal.criado", "permissoes", "criou o canal"),
     ("canal.alterado", "permissoes", "alterou o canal"),
     ("conta.criada", "permissoes", "criou a conta"),
@@ -141,8 +146,15 @@ async fn eventos(estado: &Estado, v: &Visao, f: &Filtro, limite: i64) -> Result<
         "SELECT jsonb_build_object(
            'seq', a.seq, 'quando', a.quando, 'acao', a.acao, 'objeto', a.objeto,
            -- O total do download alheio contaria eventos que este auditor não vê.
+           -- Contagens de grupo apagado com canal de lista própria: só a emergência.
            'detalhes', CASE WHEN a.acao = 'registros.baixados' AND a.ator_id IS DISTINCT FROM $11
-                       THEN a.detalhes - 'linhas' ELSE a.detalhes END,
+                       THEN a.detalhes - 'linhas'
+                       WHEN a.acao = 'categoria.apagada' AND NOT $6 AND EXISTS (
+                         SELECT FROM canais c JOIN categorias g ON g.id = c.categoria_id
+                         WHERE c.lista_propria
+                           AND a.objeto IN ('categoria:' || g.id, 'categoria:' || g.pai_id))
+                       THEN a.detalhes - 'canais' - 'paginas'
+                       ELSE a.detalhes END,
            'ator', CASE WHEN u.id IS NOT NULL
                    THEN jsonb_build_object('nome', u.nome, 'login', u.login, 'ativo', u.ativo, 'ia', u.ia) END,
            'alvo', CASE split_part(a.objeto, ':', 1)
@@ -189,6 +201,8 @@ async fn eventos(estado: &Estado, v: &Visao, f: &Filtro, limite: i64) -> Result<
                  AND (s.canal_id IS NULL OR s.canal_id = ANY($4)))
                WHEN 'canal' THEN EXISTS (SELECT FROM unnest($4) c(id) WHERE 'canal:' || c.id = a.objeto)
                WHEN 'categoria' THEN EXISTS (SELECT FROM unnest($5) g(id) WHERE 'categoria:' || g.id = a.objeto)
+                 OR EXISTS (SELECT FROM categorias g WHERE 'categoria:' || g.id = a.objeto
+                      AND g.apagada_em IS NOT NULL AND ($6 OR veria_o_apagado($11, g.id)))
                -- O evento traz contagens: só para quem vê o grupo inteiro.
                -- Pelo id do grupo, nunca pelo nome; evento sem id fica para a emergência.
                WHEN 'pacote' THEN $6 OR EXISTS (SELECT FROM categorias g

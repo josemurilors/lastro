@@ -29,6 +29,7 @@ pub async fn listar(
            LEFT JOIN usuarios u ON u.id = a.ator_id
            LEFT JOIN segredos s ON a.objeto = 'segredo:' || s.id
            WHERE a.quando > now() - interval '30 days' AND a.ator_id IS DISTINCT FROM $1
+             AND NOT canal_apagado(s.canal_id)
              AND (($2 AND a.acao = 'sessao.local' AND a.detalhes ->> 'alerta' = 'true')
                OR (a.acao IN ('segredo.novo_revelador', 'segredo.reveladores') AND s.responsavel_id = $1))
            ORDER BY a.seq DESC LIMIT 10) t",

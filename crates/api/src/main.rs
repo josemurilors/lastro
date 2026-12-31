@@ -116,7 +116,7 @@ rotas! {
     "/canais/{id}" => put canais::alterar_canal;
     "/canais/{id}/informacoes" => get canais::informacoes;
     "/categorias" => post canais::criar_categoria;
-    "/categorias/{id}" => put canais::alterar_categoria;
+    "/categorias/{id}" => put canais::alterar_categoria, delete canais::apagar_categoria;
     "/anexos" => post anexos::enviar;
     "/anexos/{id}" => get anexos::obter, delete anexos::apagar;
     "/documentos" => get documentos::listar, post documentos::criar;

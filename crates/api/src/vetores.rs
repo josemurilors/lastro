@@ -254,7 +254,7 @@ struct Pendente {
 pub async fn rodada(estado: &Estado) -> Result<usize, String> {
     let pool = &estado.cfg.pool;
     let banco = |e: sqlx::Error| e.to_string();
-    let canais: Vec<i64> = sqlx::query_scalar("SELECT id FROM canais")
+    let canais: Vec<i64> = sqlx::query_scalar("SELECT id FROM canais WHERE NOT canal_apagado(id)")
         .fetch_all(pool)
         .await
         .map_err(banco)?;
@@ -276,7 +276,8 @@ pub async fn rodada(estado: &Estado) -> Result<usize, String> {
          JOIN categorias g ON g.id = c.categoria_id
          JOIN revisoes r ON (r.documento_id, r.numero) = (t.documento_id, t.revisao)
          WHERE t.modelo IS DISTINCT FROM $1 AND d.arquivado_em IS NULL
-           AND c.arquivado_em IS NULL AND g.arquivada_em IS NULL AND r.expurgada_em IS NULL
+           AND c.arquivado_em IS NULL AND g.arquivada_em IS NULL AND g.apagada_em IS NULL
+           AND r.expurgada_em IS NULL
          ORDER BY t.documento_id, t.inicio LIMIT $2",
     )
     .bind(modelo.id())
