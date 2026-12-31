@@ -12,6 +12,7 @@ export SENHA
 CADASTRADA=Cofre-Marcador-$RANDOM$RANDOM-x9
 OCULTA=Oculta-Marcador-$RANDOM$RANDOM-x9
 CLARA=Clara-Marcador-$RANDOM$RANDOM-x9
+CHAVE=ghp_$(openssl rand -hex 18)
 inst=
 : > "$base/saidas.log"
 
@@ -134,21 +135,21 @@ pedir POST /segredos "{\"rotulo\":\"teste\",\"tipo\":\"senha\",\"grupo_leitura\"
 antes=$(estado)
 cabecalho=$'---\ntitulo: Ruim\n---\n'
 i=0
-for corpo_ruim in "linha um"$'\n'"use $CADASTRADA aqui" "linha um"$'\n'"x ||$OCULTA||" "linha um"$'\n'"Senha: $CLARA" "linha um"$'\n'"{{secret:0a1b2c3d}}"; do
+for corpo_ruim in "linha um"$'\n'"use $CADASTRADA aqui" "linha um"$'\n'"x ||$OCULTA||" "linha um"$'\n'"Senha: $CLARA" "linha um"$'\n'"{{secret:0a1b2c3d}}" "linha um"$'\n'"use $CHAVE aqui"; do
   i=$((i + 1))
   novo_pacote "$base/senha$i" "$cabecalho$corpo_ruim"
   printf '%sboa\n' "$cabecalho" > "$base/senha$i/usar-ia/b.md"
   falha "usar-ia/a.md, linha 5" importar "$base/senha$i" --aplicar --quem-ve todos
-  for v in "$CADASTRADA" "$OCULTA" "$CLARA"; do
+  for v in "$CADASTRADA" "$OCULTA" "$CLARA" "$CHAVE"; do
     [[ $saida != *"$v"* ]] || morre "o valor apareceu na saída"
   done
 done
 [[ $(estado) == "$antes" ]] || morre "pacote barrado gravou algo: $antes -> $(estado)"
 registros=$(docker compose logs --no-color; sql "SELECT coalesce(string_agg(detalhes::text, ' '), '') FROM auditoria")
-for v in "$CADASTRADA" "$OCULTA" "$CLARA"; do
+for v in "$CADASTRADA" "$OCULTA" "$CLARA" "$CHAVE"; do
   [[ $registros != *"$v"* ]] || morre "o valor foi para o log ou a auditoria"
 done
-ok "4: senha cadastrada, ||valor||, 'Senha: abc' e referência barram tudo, sem o valor"
+ok "4: senha cadastrada, ||valor||, 'Senha: abc', referência e chave conhecida barram tudo, sem o valor"
 
 novo_pacote "$base/link" "$cabecalho"
 ln -s /etc/hostname "$base/link/usar-ia/c.md"

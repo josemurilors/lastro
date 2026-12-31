@@ -10,7 +10,7 @@ use std::{
 };
 
 use lastro_core::{
-    ocultos,
+    chaves, ocultos,
     pacote::{self as formato, Cabecalho},
 };
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,7 @@ impl From<Erro> for Falha {
         match e {
             Erro::Invalido(m) => m.into(),
             Erro::NaoAutenticado => "não há conta local ativa".into(),
+            Erro::PareceChave(_) => "há uma chave ou token num nome".into(),
             Erro::Interno(d) => format!("erro interno: {d}").into(),
             outro => format!("recusado: {outro:?}").into(),
         }
@@ -141,6 +142,9 @@ async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static
     }
     if let Some(&n) = formato::linhas_suspeitas(texto).first() {
         return Ok(Some((n, "linha com cara de senha em claro")));
+    }
+    if let Some(i) = chaves::achar(texto) {
+        return Ok(Some((linha_de(i), "chave ou token de acesso")));
     }
     if !tem_senha(estado, texto).await? {
         return Ok(None);
@@ -456,6 +460,10 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
         }
     }
     for c in &manifesto.canais {
+        // O nome da pasta aparece nas mensagens e fica gravado como origem.
+        if chaves::achar(&c.pasta).is_some() {
+            return Err("pacote.json: há uma chave ou token num nome de pasta".into());
+        }
         if !formato::nome_valido(&c.pasta) {
             return Err("pacote.json: pasta só com minúsculas, números e hífen".into());
         }
@@ -513,6 +521,10 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
             let caminho = format!("{}/{nome}", c.pasta);
             if tem_senha(estado, &caminho).await? {
                 return Err("há uma senha cadastrada num nome de arquivo".into());
+            }
+            // Antes de ler: as mensagens seguintes repetem o caminho.
+            if chaves::achar(&caminho).is_some() {
+                return Err("há uma chave ou token num nome de arquivo".into());
             }
             let arquivo = ler_arquivo(&pasta.join(&nome), &caminho)?;
             let (cabecalho, texto, desconhecidas) = match formato::ler(&arquivo) {

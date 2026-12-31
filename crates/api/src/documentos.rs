@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use lastro_core::{diff, ocultos, sanitizador, secoes, wikilinks};
+use lastro_core::{chaves, diff, ocultos, sanitizador, secoes, wikilinks};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -61,8 +61,17 @@ pub(crate) async fn tem_senha(estado: &Estado, texto: &str) -> Result<bool, Erro
     Ok(acha)
 }
 
-/// 422 se algum campo contém uma senha cadastrada. Toda recusa é auditada, e quem acumula 5 em
-/// 15 minutos recebe 429, para o filtro não servir de oráculo de senhas.
+/// O texto contém uma chave ou token de formato conhecido?
+pub(crate) async fn tem_chave(texto: &str) -> Result<bool, Erro> {
+    let texto = texto.to_string();
+    tokio::task::spawn_blocking(move || chaves::achar(&texto).is_some())
+        .await
+        .map_err(|e| Erro::Interno(e.to_string()))
+}
+
+/// 422 se algum campo contém uma senha cadastrada ou uma chave de formato conhecido. Toda recusa é
+/// auditada, e quem acumula 5 senhas em 15 minutos recebe 429, para o filtro não servir de oráculo.
+/// A chave não conta: reconhecer o formato não revela nada do cofre.
 pub async fn sanitizar(
     estado: &Estado,
     ator: i64,
@@ -70,6 +79,18 @@ pub async fn sanitizar(
 ) -> Result<(), Erro> {
     if no_limite(estado, ator, false) {
         return Err(Erro::MuitasTentativas);
+    }
+    for &(nome, texto) in campos {
+        if tem_chave(texto).await? {
+            auditar(
+                estado,
+                Some(ator),
+                "texto.barrado",
+                json!({ "campo": nome, "motivo": "chave" }),
+            )
+            .await?;
+            return Err(Erro::PareceChave(nome));
+        }
     }
     for &(nome, texto) in campos {
         let acha = tem_senha(estado, texto).await?;

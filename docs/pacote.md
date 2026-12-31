@@ -71,6 +71,6 @@ Texto…
 1. Exportar, importar em instalação vazia e exportar de novo dá arquivos idênticos.
 2. Importar duas vezes não muda nada na segunda.
 3. Edição feita no Lastro não é sobrescrita.
-4. Senha cadastrada, `||valor||` e `Senha: abc` barram tudo, sem o valor na saída nem no log.
+4. Senha cadastrada, chave de formato conhecido, `||valor||` e `Senha: abc` barram tudo, sem o valor na saída nem no log.
 5. `..`, link simbólico, arquivo grande demais e JSON inválido são recusados sem gravar nada.
 6. Canal restrito não sai sem a opção.

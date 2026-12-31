@@ -12,7 +12,7 @@ Uma resposta da memória precisa poder ser conferida, e o que a IA guarda precis
 - Campo opcional `canal` (id), como em `mapa`. Canal que a sessão não vê responde como o inexistente, igual ao `mapa`.
 
 ## `guardar`
-`POST /api/memoria/guardar`, só para token de IA (Bearer) com a chave de escrita ligada; sessão da tela e token de pessoa são recusados na porta e na rota; mesmas recusas, cota, filtro de senhas e auditoria de `POST /documentos`.
+`POST /api/memoria/guardar`, só para token de IA (Bearer) com a chave de escrita ligada; sessão da tela e token de pessoa são recusados na porta e na rota; mesmas recusas, cota, filtro de senhas e chaves e auditoria de `POST /documentos`.
 
 | Campo | Regra |
 |---|---|

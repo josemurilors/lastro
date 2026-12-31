@@ -474,6 +474,12 @@ pub async fn primeiro_acesso(
     if nome.is_empty() || nome.len() > 100 {
         return Err(Erro::Campo("nome", "nome vazio ou longo demais"));
     }
+    // Ainda não há senha cadastrada nem pessoa a auditar: só o formato.
+    for (campo, texto) in [("login", &login), ("nome", &nome)] {
+        if crate::documentos::tem_chave(texto).await? {
+            return Err(Erro::PareceChave(campo));
+        }
+    }
     if p.senha.chars().count() < 12 || p.senha.len() > 1024 {
         return Err(Erro::Campo("senha", "use pelo menos 12 caracteres"));
     }

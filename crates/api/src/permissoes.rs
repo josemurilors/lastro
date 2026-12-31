@@ -69,6 +69,9 @@ fn nome_valido(nome: &str) -> Result<(), Erro> {
     if nome.trim().is_empty() || nome.len() > 100 {
         return Err(Erro::Invalido("nome vazio ou longo demais"));
     }
+    if lastro_core::chaves::achar(nome).is_some() {
+        return Err(Erro::PareceChave("nome"));
+    }
     Ok(())
 }
 

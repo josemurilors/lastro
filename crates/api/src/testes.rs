@@ -1062,6 +1062,74 @@ async fn filtro_nao_vira_oraculo() {
 
 #[tokio::test]
 #[ignore = "precisa de testes/api.sh"]
+async fn chave_de_formato_conhecido_e_barrada_sem_contar_como_palpite() {
+    let a = ambiente().await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let id = ana.doc("pagina", "limpo").await;
+    let chave = format!("sk-{}", "a8Kd03LmQz7RtY2vWx5BnC1pHs9GfJ4e");
+    let criar = |titulo: &str, texto: &str, resumo: &str| json!({ "tipo": "doc", "canal_id": 1, "titulo": titulo, "conteudo": texto, "resumo": resumo });
+    let revisoes = format!("/documentos/{id}/revisoes");
+    // Mais recusas que o limite de palpites: nenhuma vira 429.
+    for (rota, corpo, campo) in [
+        ("/documentos", criar(&chave, "x", ""), "titulo"),
+        ("/documentos", criar("t", &chave, ""), "conteudo"),
+        ("/documentos", criar("t", "x", &chave), "resumo"),
+        (
+            "/documentos",
+            criar("t", &format!("```\n{chave}\n```"), ""),
+            "conteudo",
+        ),
+        (
+            revisoes.as_str(),
+            json!({ "base_numero": 1, "titulo": "t", "conteudo": chave }),
+            "conteudo",
+        ),
+        (
+            "/categorias",
+            json!({ "nome": chave, "pai_id": 1, "grupo_leitura": null }),
+            "nome",
+        ),
+        (
+            "/segredos",
+            json!({ "rotulo": chave, "tipo": "senha", "grupo_leitura": "rede", "valor": "outro-valor-longo" }),
+            "rotulo",
+        ),
+    ] {
+        let (status, v, _) = ana.pedir("POST", rota, Some(corpo)).await;
+        assert_eq!(status, 422, "{rota} {campo}");
+        assert_eq!(
+            (&v["campo"], &v["motivo"]),
+            (&json!(campo), &json!("chave"))
+        );
+        assert!(!v.to_string().contains(&chave));
+    }
+    assert_eq!(
+        ana.status("POST", "/documentos", criar("t", "limpo", ""))
+            .await,
+        201
+    );
+    let mut equipe = criar("t", "||outra-senha||", "");
+    equipe["grupo_segredo"] = chave.clone().into();
+    let (status, v, _) = ana.pedir("POST", "/documentos", Some(equipe)).await;
+    assert_eq!((status.as_u16(), &v["motivo"]), (422, &json!("chave")));
+    // Entre barras ela vai para o cofre, como qualquer senha.
+    let mut oculta = criar("t2", &format!("Chave: ||{chave}||"), "");
+    oculta["grupo_segredo"] = "rede".into();
+    assert_eq!(ana.status("POST", "/documentos", oculta).await, 201);
+
+    let (barrados, vazou): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE detalhes->>'motivo' = 'chave'),
+                count(*) FILTER (WHERE strpos(a::text, $1) > 0) FROM auditoria a WHERE acao = 'texto.barrado'",
+    )
+    .bind(&chave)
+    .fetch_one(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!((barrados, vazou), (6, 0));
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
 async fn palpites_simultaneos_nao_furam_o_limite() {
     let a = ambiente().await;
     let ana = Cliente::ad(&a, "ana").await;
@@ -2737,6 +2805,31 @@ async fn pacote_grava_a_descricao_e_vai_e_volta() {
         .await
         .unwrap();
     assert_eq!(descricoes(&a).await, um(Some("outra")));
+    std::fs::remove_dir_all(raiz).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn pacote_barra_chave_em_nome_de_pasta_e_de_arquivo() {
+    use crate::pacote::importar;
+    let a = ambiente().await;
+    let _local = Cliente::local(&a).await;
+    let raiz = std::env::temp_dir().join(format!("lastro-nomes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raiz);
+    let chave = format!("sk-{}", "a8kd03lmqz7rty2vwx5bnc1phs9gfj4e");
+    for pasta in ["notas", chave.as_str()] {
+        pacote_com_notas(&raiz, "nomes", &[(chave.as_str(), "")]);
+        let manifesto = json!({ "formato": "lastro-pacote/2", "nome": "nomes", "grupo": "Cofre",
+            "criado_em": "2026-01-01", "canais": [{ "pasta": pasta, "nome": "notas" }] });
+        std::fs::write(raiz.join("pacote.json"), manifesto.to_string()).unwrap();
+        let erro = importar(&a.estado, &raiz, true, Some("todos"), "humano", true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(erro.contains("chave ou token"), "{erro}");
+        assert!(!erro.contains(&chave), "{erro}");
+        assert!(descricoes(&a).await.is_empty());
+    }
     std::fs::remove_dir_all(raiz).unwrap();
 }
 

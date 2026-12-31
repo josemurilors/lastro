@@ -101,7 +101,7 @@ const FRASES: &[(&str, &str, &str)] = &[
     (
         "texto.barrado",
         "barrados",
-        "teve um texto barrado por conter senha",
+        "teve um texto barrado por conter senha ou chave",
     ),
     ("copia.feita", "", "fez a cópia de segurança"),
     (
@@ -285,6 +285,14 @@ pub async fn baixar(
     Corpo(f): Corpo<Filtro>,
 ) -> Result<Json<Value>, Erro> {
     let v = auditor(&estado, &eu).await?;
+    // O filtro vai para a auditoria do download.
+    for (campo, texto) in [("acao", &f.acao), ("tipo", &f.tipo)] {
+        if let Some(texto) = texto
+            && crate::documentos::tem_chave(texto).await?
+        {
+            return Err(Erro::PareceChave(campo));
+        }
+    }
     let itens = eventos(&estado, &v, &f, CSV_MAXIMO).await?;
     let mut csv = "quando,pessoa,ação,o que houve,alvo\r\n".to_string();
     for i in &itens {

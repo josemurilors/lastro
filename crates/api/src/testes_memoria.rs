@@ -913,6 +913,32 @@ async fn guardar_recusa_grava_com_fontes_e_substitui() {
         ruim["descricao"] = json!(descricao);
         assert_eq!(guardar(&ia, &ruim).await.0, 422, "{descricao}");
     }
+    let chave = format!("sk-{}", "a8Kd03LmQz7RtY2vWx5BnC1pHs9GfJ4e");
+    for (enviado, campo) in [
+        ("titulo", "titulo"),
+        ("texto", "conteudo"),
+        ("descricao", "descricao"),
+    ] {
+        let mut ruim = pedido.clone();
+        ruim[enviado] = json!(chave);
+        let (status, v) = guardar(&ia, &ruim).await;
+        assert_eq!(
+            (status.as_u16(), &v["campo"], &v["motivo"]),
+            (422, &json!(campo), &json!("chave"))
+        );
+        assert!(!v.to_string().contains(&chave));
+    }
+    // O filtro do download de registros vai para a auditoria.
+    let filtro = json!({ "acao": chave });
+    let (status, v, _) = admin.pedir("POST", "/auditoria/csv", Some(filtro)).await;
+    assert_eq!((status.as_u16(), &v["motivo"]), (422, &json!("chave")));
+    let vazou: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auditoria a WHERE strpos(a::text, $1) > 0")
+            .bind(&chave)
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+    assert_eq!(vazou, 0);
     let mut ruim = pedido.clone();
     ruim["tipo"] = json!("boato");
     assert_eq!(guardar(&ia, &ruim).await.0, 422);

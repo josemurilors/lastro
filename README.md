@@ -128,6 +128,7 @@ docs/         instalação, API, segurança, cópia e especificações, inclusiv
 - `||valor||` no texto vai para o cofre e vira `{{secret:id}}` antes de chegar ao banco; sem cofre, nada é salvo. Vale fora de bloco de código: `a || b || c` numa linha guarda `b`, e a caixa mostra isso antes de enviar.
 - A API não altera nem apaga revisões ou auditoria; `verificar_auditoria()` e `verificar_revisoes()` acusam adulteração.
 - Senha cadastrada é barrada em texto, título e resumo. Cada recusa é auditada e, após 5 em 15 minutos, a pessoa recebe 429 nas escritas.
+- Chave ou token de formato conhecido (OpenAI, GitHub, AWS, chave privada e outros) é barrado mesmo sem estar cadastrado, venha de pessoa, IA ou pacote ([limites](docs/seguranca.md)).
 - Ao cadastrar ou trocar uma senha, a resposta lista em `encontrada_em` onde ela já está escrita.
 - Revelar exige estar entre quem pode revelar aquela senha, confirmar a própria senha e gravar a auditoria antes.
 

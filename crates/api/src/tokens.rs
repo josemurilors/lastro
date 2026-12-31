@@ -95,6 +95,9 @@ pub async fn criar(
     if !de_ia && (n.escopos.is_empty() || n.escopos.iter().any(|e| !ESCOPOS.contains(&&**e))) {
         return Err(Erro::Campo("escopos", "escolha o que o token pode"));
     }
+    if crate::documentos::tem_chave(nome).await? {
+        return Err(Erro::PareceChave("nome"));
+    }
     if crate::documentos::tem_senha(&estado, nome).await? {
         return Err(Erro::PareceSenha("nome"));
     }

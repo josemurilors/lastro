@@ -21,6 +21,8 @@ pub enum Erro {
     Invalido(&'static str),
     /// 422: o campo parece conter uma senha cadastrada.
     PareceSenha(&'static str),
+    /// 422: o campo contém uma chave ou token de formato conhecido.
+    PareceChave(&'static str),
     ConfirmarSenha,
     /// 422 num campo de formulário: nome do campo e mensagem.
     Campo(&'static str, &'static str),
@@ -78,6 +80,11 @@ impl IntoResponse for Erro {
             }
             Erro::PareceSenha(campo) => {
                 let corpo = json!({ "erro": "parece conter senha", "campo": campo });
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(corpo)).into_response();
+            }
+            Erro::PareceChave(campo) => {
+                let corpo = json!({ "erro": "parece conter uma chave ou token de acesso; tire do texto, o lugar dela é o cofre",
+                                    "campo": campo, "motivo": "chave" });
                 return (StatusCode::UNPROCESSABLE_ENTITY, Json(corpo)).into_response();
             }
             Erro::EscolherGrupo => {

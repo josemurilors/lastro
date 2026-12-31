@@ -72,6 +72,17 @@ async fn primeiro_acesso_cria_um_administrador_e_some() {
     let a = instalacao_nova(|_| {}).await;
     assert_eq!(config(&a).await["primeiro_acesso"], true);
     assert_eq!(config(&a).await["codigo"], false);
+    let chave = format!("sk-{}", "a8Kd03LmQz7RtY2vWx5BnC1pHs9GfJ4e");
+    for campo in ["login", "nome"] {
+        let mut ruim = nova("dona");
+        ruim[campo] = json!(chave);
+        let (status, v, ..) = publico(&a, "/primeiro-acesso", None, ruim).await;
+        assert_eq!(
+            (status.as_u16(), &v["campo"], &v["motivo"]),
+            (422, &json!(campo), &json!("chave"))
+        );
+        assert!(!v.to_string().contains(&chave));
+    }
     let (um, dois) = tokio::join!(
         publico(&a, "/primeiro-acesso", None, nova("dona")),
         publico(&a, "/primeiro-acesso", None, nova("intruso")),

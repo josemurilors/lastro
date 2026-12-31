@@ -356,6 +356,29 @@ async fn ia_organiza_o_proprio_espaco_dentro_dos_limites() {
         .await;
     assert_eq!(status, 201, "{v}");
     let minha = v["id"].as_i64().unwrap();
+    // Chave de formato conhecido não entra, nem em nome de grupo ou canal.
+    let chave = format!("ghp_{}", "a8Kd03LmQz7RtY2vWx5BnC1pHs9GfJ4eUi6o");
+    let mut com_chave = pagina(canal, "outra");
+    com_chave["conteudo"] = format!("export GH={chave}").into();
+    for (rota, corpo) in [
+        ("/documentos", com_chave),
+        (
+            "/categorias",
+            json!({ "nome": chave, "espaco": "ia", "grupo_leitura": null }),
+        ),
+        (
+            "/canais",
+            json!({ "categoria_id": grupo, "nome": chave, "grupo_leitura": null }),
+        ),
+    ] {
+        let (status, v) = ia.pedir("POST", rota, corpo).await;
+        assert_eq!(
+            (status.as_u16(), &v["motivo"]),
+            (422, &json!("chave")),
+            "{rota}"
+        );
+        assert!(!v.to_string().contains(&chave));
+    }
     let lida = admin.get(&format!("/documentos/{minha}")).await;
     assert_eq!(
         (&lida["autor"]["nome"], &lida["autor"]["ia"]),

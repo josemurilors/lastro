@@ -24,7 +24,7 @@ export type Salvo = { id?: number; numero: number; segredos: (Achado & { id: str
 
 export class ErroApi extends Error {
   /** `incerto`: gravação sem resposta; o servidor pode ter salvo. */
-  constructor(public status: number, public corpo: { erro?: string; campo?: string; atual?: Documento; previa?: unknown }, public incerto = false) {
+  constructor(public status: number, public corpo: { erro?: string; campo?: string; motivo?: string; atual?: Documento; previa?: unknown }, public incerto = false) {
     super(corpo.erro ?? `erro ${status}`)
   }
 }
@@ -107,8 +107,12 @@ const CAMPOS: Record<string, string> = { titulo: 'título', conteudo: 'conteúdo
 export function explicar(e: unknown): string {
   if (!(e instanceof ErroApi)) return 'algo falhou'
   if (e.status === 422 && e.corpo.campo === 'grupo_segredo') return 'Escolha quem pode ver a senha.'
-  if (e.status === 422 && e.corpo.campo)
-    return `O campo ${CAMPOS[e.corpo.campo] ?? e.corpo.campo} parece conter uma senha cadastrada. Tire a senha e use o marcador do segredo.`
+  if (e.status === 422 && e.corpo.campo) {
+    const campo = CAMPOS[e.corpo.campo] ?? e.corpo.campo
+    return e.corpo.motivo === 'chave'
+      ? `O campo ${campo} parece conter uma chave ou token de acesso. Tire do texto e guarde no cofre, num bloco Senha.`
+      : `O campo ${campo} parece conter uma senha cadastrada. Tire a senha e use o marcador do segredo.`
+  }
   if (e.status === 429) return 'Muitas tentativas. Espere até 15 minutos antes de tentar de novo. Nada do que você digitou foi perdido.'
   if (e.status === 401) return 'A sessão venceu. Entre de novo e repita a ação.'
   if (e.status === 403) return 'Sem permissão para isto.'

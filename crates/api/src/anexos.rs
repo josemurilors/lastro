@@ -517,6 +517,9 @@ pub async fn apagar(
     if !eu.sessao.confirmado() {
         return Err(Erro::ConfirmarSenha);
     }
+    if documentos::tem_chave(motivo).await? {
+        return Err(Erro::PareceChave("motivo"));
+    }
     if documentos::tem_senha(&estado, motivo).await? {
         return Err(Erro::PareceSenha("motivo"));
     }

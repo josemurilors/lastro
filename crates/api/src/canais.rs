@@ -33,6 +33,9 @@ pub(crate) fn validar(nome: &str, grupo: Option<&str>) -> Result<(), Erro> {
     if grupo.is_some_and(|g| g.trim().is_empty() || g.len() > 200) {
         return Err(Erro::Invalido("quem vê: informe o grupo ou deixe nulo"));
     }
+    if lastro_core::chaves::achar(nome).is_some() {
+        return Err(Erro::PareceChave("nome"));
+    }
     Ok(())
 }
 
