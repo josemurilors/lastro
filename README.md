@@ -17,7 +17,7 @@
 | | |
 | --- | --- |
 | **Versão** | 0.1.0 |
-| **Estado** | API, telas, permissões, registros e cópia cifrada prontos; interface nova, terminal e memória para IAs ainda não |
+| **Estado** | API, telas, permissões, registros e cópia cifrada prontos; interface nova e memória para IAs ainda não |
 | **Contexto** | Documentação com histórico e cofre de senhas, em instalação própria |
 | **Alvo** | Computador pessoal ou servidor em rede local ou VPN |
 
@@ -67,7 +67,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Troca de senha da conta local pelo painel.
 - Aviso quando o servidor demora, sem perder o texto.
 
-**Não faz hoje:** terminal, chamada a modelos de IA, sincronização entre instalações.
+**Não faz hoje:** chamada a modelos de IA, sincronização entre instalações.
 
 **O que vem a seguir.** Nada desta lista está pronto para uso:
 
@@ -76,7 +76,6 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 | Interface de documentação no lugar do jeito de chat | [docs/leitura.md](docs/leitura.md) | especificado |
 | Tokens, identidade das IAs, sessões e exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado (entrada sem AD nem certificado já pronta) |
 | Imagens nas páginas | [docs/anexos.md](docs/anexos.md) | especificado |
-| Terminal com agentes de IA, local ou por SSH | [docs/terminal.md](docs/terminal.md) | especificado |
 | Identidade própria para cada IA | [docs/espacos.md](docs/espacos.md) | especificado |
 | Memória para IAs | [docs/memoria.md](docs/memoria.md) | especificado; em medição num protótipo fora deste repositório |
 

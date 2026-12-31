@@ -49,12 +49,6 @@ Na primeira dobra, sem rolar, em 1440 × 900 e em 390 × 844:
 ### Painel auxiliar
 Comparar versões sem sair da página, lado a lado ou em linha, com `+`/`−` além da cor. Também abre em tela cheia, com endereço próprio.
 
-O painel tem abas:
-- **Comparar**, para todos.
-- **Terminal**, só para quem pode usar algum destino: agentes de IA neste computador ou num servidor, ao lado da página ([terminal](terminal.md)). Sem permissão, a aba não existe.
-
-Uma integração futura com um orquestrador de IAs entra como mais um tipo de destino no menu do Terminal, sem aba nem componente novos.
-
 ### Canal
 Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, versão. Ordena por coluna, filtra por texto, tipo e estado; padrão, alterados por último primeiro. `J`/`K` anda, `Enter` abre.
 
