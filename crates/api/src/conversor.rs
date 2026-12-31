@@ -616,6 +616,49 @@ fn em_processo(caminho: &Path) -> Result<Vec<u8>, String> {
     )
 }
 
+/// Processos órfãos: o que saiu do grupo com `setsid` escapa do prazo e é adotado pelo init.
+/// Só dentro do contêiner, com o init do Compose de pai; fora dele, `ppid 1` é o sistema todo.
+fn orfaos() -> Vec<String> {
+    let eu = std::process::id().to_string();
+    let Ok(pasta) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    pasta
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|pid| pid.bytes().all(|b| b.is_ascii_digit()) && *pid != eu)
+        .filter(|pid| {
+            // `pid (nome) estado ppid …`; o nome pode ter parênteses.
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let mut campos = stat.rsplit_once(')').map_or("", |s| s.1).split_whitespace();
+            campos.next().is_some_and(|estado| estado != "Z") && campos.next() == Some("1")
+        })
+        .collect()
+}
+
+fn varrer() {
+    if std::os::unix::process::parent_id() != 1 || !Path::new("/.dockerenv").exists() {
+        return;
+    }
+    // Quem tinha filhos os entrega ao init ao morrer: repete até sobrar nada.
+    for _ in 0..20 {
+        let vivos = orfaos();
+        if vivos.is_empty() {
+            return;
+        }
+        let _ = Command::new("sh")
+            .args(["-c", "kill -9 \"$@\"", "sh"])
+            .args(&vivos)
+            .status();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Se multiplicam mais rápido do que morrem: o serviço sai, depois de responder, e o Compose
+    // o sobe limpo.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        std::process::exit(1);
+    });
+}
+
 async fn receber(State(s): State<Arc<Servico>>, corpo: Body) -> (StatusCode, Json<Saida>) {
     let erro = |status, erro: &str| (status, Json(Saida::Erro { erro: erro.into() }));
     let Ok(lugar) = s.fila.clone().try_acquire_owned() else {
@@ -641,7 +684,10 @@ async fn receber(State(s): State<Arc<Servico>>, corpo: Body) -> (StatusCode, Jso
         let _vaga = (lugar, vez);
         let arquivo = Temporario::novo(&bytes).map_err(|_| "não consegui guardar o arquivo")?;
         drop(bytes);
-        converter(&arquivo.0)
+        let saida = converter(&arquivo.0);
+        // Ainda com a vez: nada do próximo arquivo está rodando.
+        varrer();
+        saida
     })
     .await;
     let saida = match feito {

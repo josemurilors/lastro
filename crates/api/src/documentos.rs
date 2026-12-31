@@ -33,7 +33,7 @@ const JANELA: Duration = Duration::from_secs(900);
 
 /// Com `recusar`, registra uma recusa, a não ser que a pessoa já esteja no limite.
 /// Devolve se ela estava no limite.
-fn no_limite(estado: &Estado, ator: i64, recusar: bool) -> bool {
+pub(crate) fn no_limite(estado: &Estado, ator: i64, recusar: bool) -> bool {
     let mut mapa = estado.recusas.lock().unwrap();
     let lista = mapa.entry(ator).or_default();
     lista.retain(|t| t.elapsed() < JANELA);
@@ -95,18 +95,7 @@ pub async fn sanitizar(
     for &(nome, texto) in campos {
         let acha = tem_senha(estado, texto).await?;
         if acha {
-            // Conferir e contar numa trava só: palpites simultâneos não passam do limite.
-            if no_limite(estado, ator, true) {
-                return Err(Erro::MuitasTentativas);
-            }
-            // Sem o texto e sem dizer qual segredo.
-            auditar(
-                estado,
-                Some(ator),
-                "texto.barrado",
-                json!({ "campo": nome }),
-            )
-            .await?;
+            recusa(estado, ator, nome).await?;
             return Err(Erro::PareceSenha(nome));
         }
     }
@@ -114,6 +103,23 @@ pub async fn sanitizar(
     if no_limite(estado, ator, false) {
         return Err(Erro::MuitasTentativas);
     }
+    Ok(())
+}
+
+/// Uma senha cadastrada que apareceu: conta no limite e audita, sem o texto e sem dizer qual.
+/// `Err` se a pessoa já estava no limite.
+pub(crate) async fn recusa(estado: &Estado, ator: i64, campo: &str) -> Result<(), Erro> {
+    // Conferir e contar numa trava só: palpites simultâneos não passam do limite.
+    if no_limite(estado, ator, true) {
+        return Err(Erro::MuitasTentativas);
+    }
+    auditar(
+        estado,
+        Some(ator),
+        "texto.barrado",
+        json!({ "campo": campo }),
+    )
+    .await?;
     Ok(())
 }
 

@@ -25,7 +25,10 @@ async fn simulado() -> String {
         }
     });
     let rotas = Router::new()
-        .route("/", converter)
+        .route(
+            "/",
+            converter.layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/healthz", get(async || "ok"));
     let porta = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", porta.local_addr().unwrap());
@@ -384,4 +387,157 @@ async fn recusas_cancelamento_reinicio_e_limites() {
     .await
     .unwrap();
     assert_eq!(enviar(&local, &livro(&[("Um", "t")]), None).await.0, 429);
+}
+
+async fn contar_barrados(a: &Ambiente) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM auditoria WHERE acao = 'texto.barrado'")
+        .fetch_one(&a.raiz)
+        .await
+        .unwrap()
+}
+
+/// Tudo o que a importação deixou escrito: prévia, páginas, descrições e auditoria.
+async fn escrito(a: &Ambiente) -> String {
+    sqlx::query_scalar(
+        "SELECT concat(
+           (SELECT string_agg(concat(arquivo, resultado::text, erro), '') FROM importacoes),
+           (SELECT string_agg(concat(titulo, conteudo), '') FROM revisoes),
+           (SELECT string_agg(descricao, '') FROM documentos),
+           (SELECT string_agg(a::text, '') FROM auditoria a))",
+    )
+    .fetch_one(&a.raiz)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn o_escape_nao_esconde_senha_cadastrada_nem_a_cerca() {
+    let a = com_conversor().await;
+    let local = Cliente::local(&a).await;
+    let senha = "Ab<9x&kLm2";
+    local.segredo("equipe", senha).await;
+    let chave = format!(
+        "-----{} PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
+        "BEGIN", // em partes: isca, não chave
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+    );
+    let texto = format!(
+        "antes\n{senha}\nx ||Outra-isca-55|| y\n{chave}\n```\nsenha: Isca-cerca-1\n```\n## {senha}\nfim"
+    );
+    let arquivo = json!({ "titulo": senha, "autor": senha, "avisos": [senha],
+        "capitulos": [{ "titulo": senha, "descricao": senha, "texto": texto, "avisos": [senha] }] });
+    let (id, v) = convertido(&local, &arquivo.to_string()).await;
+    assert_eq!(v["estado"], "pronta", "{v}");
+    let retiradas = v["previa"]["capitulos"][0]["retiradas"].to_string();
+    assert!(!retiradas.contains("cadastrada"), "{retiradas}");
+    assert_eq!(v["previa"]["capitulos"][0]["titulo"], "Capítulo 1");
+    let (status, r) = aplicar(
+        &local,
+        &id,
+        pedido("Redes", false, json!([{ "origem": 0 }])),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let tudo = format!("{v}{}", escrito(&a).await);
+    for isca in ["9x", "kLm2", "isca-55", "MIIEvQ", "Isca-cerca"] {
+        assert!(!tudo.contains(isca), "{isca}: {tudo}");
+    }
+    // Um palpite, por mais que a mesma senha se repita.
+    assert_eq!(contar_barrados(&a).await, 1);
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn importar_nao_serve_de_oraculo_de_senhas() {
+    let a = com_conversor().await;
+    let local = Cliente::local(&a).await;
+    let senhas: Vec<String> = (1..=6).map(|i| format!("Senha-secreta-{i}")).collect();
+    for s in &senhas {
+        local.segredo("equipe", s).await;
+    }
+    let (id, _) = convertido(&local, &livro(&[("Um", "texto")])).await;
+    let um = json!([{ "origem": 0 }]);
+    let (status, v) = aplicar(&local, &id, pedido(&senhas[0], false, um.clone())).await;
+    assert_eq!(
+        (status, &v["campo"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("canal"))
+    );
+    let capitulos = json!([{ "origem": 0, "titulo": senhas[1] }]);
+    let (status, v) = aplicar(&local, &id, pedido("Redes", false, capitulos)).await;
+    assert_eq!(status, 422, "{v}");
+    assert_eq!(v["barradas"][0]["motivo"], "linha com cara de senha");
+    assert!(!v.to_string().contains("secreta"), "{v}");
+    assert_eq!(contar_barrados(&a).await, 2);
+    assert_eq!(
+        local.pedir("DELETE", "/importacoes/atual", None).await.0,
+        204
+    );
+
+    // Sobram três palpites: um arquivo com seis senhas não responde nenhuma.
+    let texto = senhas.join("\n");
+    let (id, v) = convertido(&local, &livro(&[("Um", &texto)])).await;
+    assert_eq!(
+        (&v["estado"], &v["erro"], &v["previa"]),
+        (
+            &json!("falhou"),
+            &json!("muitas tentativas, aguarde"),
+            &Value::Null
+        )
+    );
+    assert_eq!(contar_barrados(&a).await, 5);
+    assert_eq!(enviar(&local, &livro(&[("Um", "t")]), None).await.0, 429);
+    let (status, _) = aplicar(&local, &id, pedido("Redes", false, um)).await;
+    assert_eq!(status, 422);
+    assert!(!escrito(&a).await.contains("secreta-"));
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn resposta_hostil_e_texto_remontado() {
+    let a = com_conversor().await;
+    let local = Cliente::local(&a).await;
+    // Recuado é código; aparado, viraria HTML e ligação ativos.
+    let avisos: Vec<String> = (0..300).map(|i| format!("aviso {i}")).collect();
+    let capitulos: Vec<Value> = (0..12)
+        .map(|i| {
+            json!({ "titulo": format!("C{i}"), "descricao": "", "avisos": avisos,
+                "texto": "    <img src=x>\n\n    [a](javascript:alert(1))" })
+        })
+        .collect();
+    let arquivo =
+        json!({ "titulo": null, "autor": null, "avisos": avisos, "capitulos": capitulos });
+    let (id, v) = convertido(&local, &arquivo.to_string()).await;
+    assert_eq!(v["estado"], "pronta", "{v}");
+    let total: usize = v["previa"]["capitulos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["avisos"].as_array().unwrap().len())
+        .chain([v["previa"]["avisos"].as_array().unwrap().len()])
+        .sum();
+    assert_eq!(total, 2000);
+    let (status, r) = aplicar(
+        &local,
+        &id,
+        pedido("Redes", false, json!([{ "origem": 0 }])),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let pagina: String =
+        sqlx::query_scalar("SELECT conteudo FROM revisoes WHERE titulo = 'C0 · Redes'")
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+    assert!(pagina.starts_with("\\<img"), "{pagina}");
+
+    // A limpeza encerra a tarefa que passou do tempo, e a vaga volta.
+    assert_eq!(enviar(&local, "TRAVA", None).await.0, 202);
+    sqlx::query("UPDATE importacoes SET criado_em = now() - interval '31 minutes'")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    crate::importacoes::limpar(&a.estado).await.unwrap();
+    assert_eq!(local.get("/importacoes/atual").await["estado"], "falhou");
+    assert_eq!(enviar(&local, "TRAVA", None).await.0, 202);
 }

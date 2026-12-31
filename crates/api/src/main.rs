@@ -16,6 +16,7 @@ mod identidade;
 mod importacoes;
 mod ldap;
 mod memoria;
+mod origem;
 mod pacote;
 mod permissoes;
 mod registros;
@@ -382,7 +383,10 @@ async fn servir() -> Result<(), Falha> {
     });
     let estaticos = std::env::var("ESTATICOS").unwrap_or_else(|_| "web/dist".into());
     let porta = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
-    axum::serve(porta, app(estado, Path::new(&estaticos))).await?;
+    let app = app(estado, Path::new(&estaticos))
+        .layer(from_fn(origem::so_do_proxy))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(porta, app).await?;
     Ok(())
 }
 

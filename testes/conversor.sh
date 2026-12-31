@@ -211,6 +211,40 @@ ok "sem banco, cofre, internet, segredo ou porta publicada"
 docker compose exec -T api sh -c '! command -v pdftohtml' > /dev/null || morre "a imagem da API ganhou o Poppler"
 ok "a imagem da API não tem Poppler"
 
+# O que escapa do grupo com `setsid` é encerrado depois da próxima conversão.
+docker compose exec -T conversor sh -c 'setsid sleep 300 > /dev/null 2>&1 &'
+dormindo() { docker compose exec -T conversor sh -c 'grep -xl sleep /proc/[0-9]*/comm 2> /dev/null || true'; }
+[[ -n $(dormindo) ]] || morre "o órfão de teste não subiu"
+certo livro.md 't == ["Um", "Dois"]'
+[[ -z $(dormindo) ]] || morre "o órfão sobreviveu à conversão"
+ok "processo que escapa com setsid morre depois da conversão"
+
+# A API recusa quem vem do conversor, com o Host e o Origin que forjar; o healthcheck segue.
+de_dentro() { # método caminho; a primeira linha da resposta
+  docker compose exec -T conversor timeout 10 bash -c "exec 3<>/dev/tcp/api/8080 &&
+    printf '$1 $2 HTTP/1.1\r\nHost: lastro.localhost\r\nOrigin: https://lastro.localhost\r\nX-Forwarded-For: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' >&3 && head -1 <&3"
+}
+for alvo in "GET /healthz" "GET /api/config" "POST /api/sessao/aberta" "GET /"; do
+  read -r metodo caminho <<< "$alvo"
+  resposta=$(de_dentro "$metodo" "$caminho") || morre "o conversor nem conectou na API: o teste não vale"
+  [[ $resposta == *" 403 "* ]] || morre "$alvo de dentro do conversor: $resposta"
+done
+saudavel api || morre "a API perdeu a saúde"
+ok "a API recusa pedidos vindos do conversor"
+
+# O gateway da rede interna é o próprio host: o que escuta em todas as interfaces aparece.
+porta_host=18599
+python3 -I -m http.server "$porta_host" --bind 0.0.0.0 --directory "$base/f" > /dev/null 2>&1 &
+ouvinte=$!
+sleep 1
+gateway=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "${COMPOSE_PROJECT_NAME}_conversor")
+if [[ -n $gateway ]] && alcanca "$gateway" "$porta_host"; then
+  echo "AVISO: de dentro do conversor se alcança a porta $porta_host do host em $gateway"
+else
+  echo "info: de dentro do conversor não se alcança a porta $porta_host do host (gateway: ${gateway:-nenhum})"
+fi
+kill "$ouvinte"
+
 # Pela API e pelo Caddy, como a tela fará (aceite 1, 3, 6 e 9).
 api() { # método rota [opções do curl]; status em $status, JSON em $corpo
   local metodo=$1 rota=$2 resposta

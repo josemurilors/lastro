@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use lastro_core::{ocultos, pacote as formato, secoes};
+use lastro_core::{chaves, ocultos, pacote as formato, sanitizador, secoes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,7 @@ use crate::{
     acesso::Visao,
     anexos, canais,
     conversor::{self, Livro},
-    documentos::tem_senha,
+    documentos::{self, no_limite, tem_senha},
     erro::{Consulta, Corpo, Erro},
     estado::Estado,
     pacote::{self, Entrada, LivroLote, Lote, Opcoes, Pasta},
@@ -36,7 +36,15 @@ use crate::{
 const FILA: usize = 5;
 const ESPERA: u64 = 500 * 1024 * 1024;
 const POR_HORA: i64 = 20;
-const RESPOSTA: usize = 64 * 1024 * 1024;
+/// O texto de um livro não passa de 24 MB (`previa`); o resto é a embalagem do JSON.
+const RESPOSTA: usize = 32 * 1024 * 1024;
+/// Uma recusa é uma frase.
+const RECUSA: usize = 64 * 1024;
+const AVISOS: usize = 2000;
+/// A vez no conversor, a conversão e a limpeza da prévia, somadas.
+const PRAZO_TAREFA: Duration = Duration::from_secs(25 * 60);
+const SUSPEITA: &str = "linha com cara de senha";
+const MUITAS: &str = "muitas tentativas, aguarde";
 const CAPITULOS: usize = 1000;
 /// O mesmo limite por informação da gravação do pacote.
 const TEXTO: usize = 256 * 1024;
@@ -112,25 +120,26 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static str)>, Erro> {
-    pacote::barrado(estado, texto)
-        .await
-        .map_err(|e| Erro::Interno(e.to_string()))
+fn falha(e: Falha) -> Erro {
+    Erro::Interno(e.to_string())
 }
 
-/// Uma linha de estranho (nome, título, aviso): sem controles e sem valor suspeito.
-async fn linha(estado: &Estado, texto: &str) -> Result<Option<String>, Erro> {
-    let limpo = conversor::quebrar_marcas(&conversor::titulo_limpo(texto));
-    let escondido = ocultos::achar(&limpo.replace('\u{200b}', "")).is_ok_and(|a| !a.is_empty());
-    let fica = !limpo.is_empty() && !escondido && barrado(estado, &limpo).await?.is_none();
-    Ok(fica.then_some(limpo))
+/// O texto como era antes de `neutralizar`: sem o escape e sem o U+200B. As linhas não mudam.
+fn sem_escape(texto: &str) -> String {
+    let mut saida = String::with_capacity(texto.len());
+    let mut letras = texto.chars().filter(|&c| c != '\u{200b}').peekable();
+    while let Some(c) = letras.next() {
+        if c != '\\' || !letras.peek().is_some_and(|p| "<[(:&".contains(*p)) {
+            saida.push(c);
+        }
+    }
+    saida
 }
 
-/// Linhas com `||valor||`. O conversor parte as barras; aqui se olha como eram.
+/// Linhas com `||valor||`.
 fn escondidas(texto: &str) -> Vec<usize> {
-    let texto = texto.replace('\u{200b}', "");
     let linha_de = |byte: usize| texto[..byte].matches('\n').count() + 1;
-    match ocultos::achar(&texto) {
+    match ocultos::achar(texto) {
         Ok(achados) => achados.iter().map(|o| linha_de(o.inicio)).collect(),
         // Um `||` solto em algum lugar: confere linha a linha.
         Err(_) => texto
@@ -142,27 +151,143 @@ fn escondidas(texto: &str) -> Vec<usize> {
     }
 }
 
+/// Linhas como `Senha: abc`, também dentro de cerca: linha a linha, não há cerca.
+fn suspeitas(texto: &str) -> Vec<usize> {
+    texto
+        .split('\n')
+        .enumerate()
+        .filter(|(_, l)| !formato::linhas_suspeitas(l).is_empty())
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// O critério dos livros: o do pacote, o texto também sem o escape da conversão, e `Senha: x`
+/// mesmo dentro de cerca.
+pub(crate) async fn barrado_no_livro(
+    estado: &Estado,
+    texto: &str,
+) -> Result<Option<(usize, &'static str)>, Falha> {
+    if let Some(achado) = pacote::barrado(estado, texto).await? {
+        return Ok(Some(achado));
+    }
+    let visivel = sem_escape(texto);
+    let outro = visivel != texto;
+    if let Some(&n) = escondidas(&visivel).first() {
+        return Ok(Some((n, "senha entre || ||")));
+    }
+    if let Some(&n) = suspeitas(&visivel).first() {
+        return Ok(Some((n, SUSPEITA)));
+    }
+    // Sem escape a desfazer, o resto já foi conferido acima.
+    if !outro {
+        return Ok(None);
+    }
+    if let Some(i) = chaves::achar(&visivel) {
+        let n = visivel[..i].matches('\n').count() + 1;
+        return Ok(Some((n, "chave ou token de acesso")));
+    }
+    Ok(pacote::linha_da_senha(estado, &visivel)
+        .await?
+        .map(|n| (n, "senha cadastrada")))
+}
+
+/// Uma linha de estranho (nome, título, aviso): sem controles e sem valor suspeito.
+async fn linha(estado: &Estado, texto: &str) -> Result<Option<String>, Erro> {
+    let limpo = conversor::quebrar_marcas(&conversor::titulo_limpo(texto));
+    let fica = !limpo.is_empty()
+        && barrado_no_livro(estado, &limpo)
+            .await
+            .map_err(falha)?
+            .is_none();
+    Ok(fica.then_some(limpo))
+}
+
+/// Cada senha cadastrada que o arquivo traz é um palpite respondido: conta no limite das recusas.
+async fn palpites(estado: &Estado, autor: i64, textos: Vec<&str>) -> Result<(), Erro> {
+    if no_limite(estado, autor, false) {
+        return Err(Erro::MuitasTentativas);
+    }
+    let ha: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM segredos WHERE cardinality(impressoes) > 0)",
+    )
+    .fetch_one(&estado.cfg.pool)
+    .await?;
+    if !ha {
+        return Ok(());
+    }
+    let mut achadas: HashSet<Vec<u8>> = HashSet::new();
+    for texto in textos {
+        let (chave, texto) = (estado.cfg.chave_hmac.clone(), texto.to_string());
+        let candidatas = tokio::task::spawn_blocking(move || {
+            let mut candidatas = sanitizador::candidatas(&chave, &texto);
+            let visivel = sem_escape(&texto);
+            if visivel != texto {
+                candidatas.extend(sanitizador::candidatas(&chave, &visivel));
+            }
+            candidatas
+        })
+        .await
+        .map_err(|e| Erro::Interno(e.to_string()))?;
+        if candidatas.is_empty() {
+            continue;
+        }
+        let daqui: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT DISTINCT i FROM segredos CROSS JOIN LATERAL unnest(impressoes) AS i
+             WHERE impressoes && $1 AND i = ANY($1)",
+        )
+        .bind(candidatas)
+        .fetch_all(&estado.cfg.pool)
+        .await?;
+        achadas.extend(daqui);
+    }
+    for _ in achadas {
+        documentos::recusa(estado, autor, "livro").await?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 struct Retirada {
     linha: usize,
     motivo: String,
 }
 
+/// Põe o marcador na linha `n` (a partir de 1).
+fn tirar(linhas: &mut [String], n: usize) {
+    // Chave PEM: o corpo está nas linhas de baixo.
+    if linhas[n - 1].contains("-----BEGIN") {
+        for l in &mut linhas[n..] {
+            let fim = l.contains("-----END");
+            l.clear();
+            if fim {
+                break;
+            }
+        }
+    }
+    linhas[n - 1] = MARCA.into();
+}
+
 /// Troca por um marcador cada linha com valor suspeito, sem mudar a numeração.
 async fn retirar(estado: &Estado, texto: &str) -> Result<(String, Vec<Retirada>), Erro> {
     let mut linhas: Vec<String> = texto.split('\n').map(str::to_string).collect();
+    let visivel = sem_escape(texto);
     let mut achadas = BTreeMap::new();
-    for n in escondidas(texto) {
+    for n in escondidas(&visivel) {
         achadas.insert(n, "senha entre || ||");
     }
-    for n in formato::linhas_suspeitas(texto) {
-        achadas.insert(n, "linha com cara de senha");
+    for n in suspeitas(&visivel) {
+        achadas.insert(n, SUSPEITA);
     }
     for &n in achadas.keys() {
-        linhas[n - 1] = MARCA.into();
+        tirar(&mut linhas, n);
     }
     let mut voltas = 0;
-    while let Some((n, motivo)) = barrado(estado, &linhas.join("\n")).await? {
+    while let Some((n, motivo)) = barrado_no_livro(estado, &linhas.join("\n"))
+        .await
+        .map_err(falha)?
+    {
+        // Quem vê a prévia não distingue senha cadastrada de linha com cara de senha.
+        let motivo = generico(motivo);
         voltas += 1;
         let n = n.clamp(1, linhas.len());
         if voltas > 100 || linhas[n - 1] == MARCA {
@@ -176,22 +301,17 @@ async fn retirar(estado: &Estado, texto: &str) -> Result<(String, Vec<Retirada>)
             ));
         }
         // Senha cadastrada partida entre linhas: a de cima vai junto.
-        if motivo == "senha cadastrada" && n > 1 && !tem_senha(estado, &linhas[n - 1]).await? {
+        if motivo == SUSPEITA
+            && n > 1
+            && !tem_senha(estado, &linhas[n - 1]).await?
+            && !tem_senha(estado, &sem_escape(&linhas[n - 1])).await?
+            && chaves::achar(&linhas[n - 1]).is_none()
+        {
             achadas.insert(n - 1, motivo);
-            linhas[n - 2] = MARCA.into();
-        }
-        // Chave PEM: o corpo está nas linhas de baixo.
-        if linhas[n - 1].contains("-----BEGIN") {
-            for l in &mut linhas[n..] {
-                let fim = l.contains("-----END");
-                l.clear();
-                if fim {
-                    break;
-                }
-            }
+            tirar(&mut linhas, n - 1);
         }
         achadas.insert(n, motivo);
-        linhas[n - 1] = MARCA.into();
+        tirar(&mut linhas, n);
     }
     let retiradas = achadas
         .into_iter()
@@ -201,6 +321,14 @@ async fn retirar(estado: &Estado, texto: &str) -> Result<(String, Vec<Retirada>)
         })
         .collect();
     Ok((linhas.join("\n"), retiradas))
+}
+
+fn generico(motivo: &str) -> &str {
+    if motivo == "senha cadastrada" {
+        SUSPEITA
+    } else {
+        motivo
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,17 +348,23 @@ struct Capitulo {
     retiradas: Vec<Retirada>,
 }
 
-async fn avisos(estado: &Estado, avisos: &[String]) -> Result<Vec<String>, Erro> {
+/// `sobra` é o teto de avisos do livro inteiro: cada um custa consultas e memória.
+async fn avisos(
+    estado: &Estado,
+    avisos: &[String],
+    sobra: &mut usize,
+) -> Result<Vec<String>, Erro> {
     let mut limpos = Vec::new();
-    for a in avisos.iter().take(200) {
+    for a in avisos.iter().take((*sobra).min(200)) {
         let a = linha(estado, a).await?;
         limpos.push(a.unwrap_or_else(|| "aviso retirado".into()));
     }
+    *sobra -= limpos.len();
     Ok(limpos)
 }
 
 /// Confere forma e tamanho e limpa tudo o que vai ser gravado na prévia.
-async fn previa(estado: &Estado, livro: Livro) -> Result<Previa, Erro> {
+async fn previa(estado: &Estado, autor: i64, livro: Livro) -> Result<Previa, Erro> {
     let total: usize = livro.capitulos.iter().map(|c| c.texto.len()).sum();
     if livro.capitulos.is_empty()
         || livro.capitulos.len() > CAPITULOS
@@ -239,6 +373,21 @@ async fn previa(estado: &Estado, livro: Livro) -> Result<Previa, Erro> {
     {
         return Err(Erro::Invalido(FORA_DO_ESPERADO));
     }
+    let textos = livro
+        .capitulos
+        .iter()
+        .flat_map(|c| {
+            [&c.titulo, &c.descricao, &c.texto]
+                .into_iter()
+                .chain(c.avisos.iter().take(200))
+        })
+        .chain(livro.avisos.iter().take(AVISOS))
+        .chain(&livro.titulo)
+        .chain(&livro.autor)
+        .map(String::as_str)
+        .collect();
+    palpites(estado, autor, textos).await?;
+    let mut sobra = AVISOS;
     let mut capitulos = Vec::new();
     for (i, c) in livro.capitulos.into_iter().enumerate() {
         let texto: String = c
@@ -260,7 +409,7 @@ async fn previa(estado: &Estado, livro: Livro) -> Result<Previa, Erro> {
             titulo: titulo.unwrap_or_else(|| format!("Capítulo {}", i + 1)),
             descricao,
             texto,
-            avisos: avisos(estado, &c.avisos).await?,
+            avisos: avisos(estado, &c.avisos, &mut sobra).await?,
             retiradas,
         });
     }
@@ -271,7 +420,7 @@ async fn previa(estado: &Estado, livro: Livro) -> Result<Previa, Erro> {
     Ok(Previa {
         titulo: ficha(livro.titulo).await?,
         autor: ficha(livro.autor).await?,
-        avisos: avisos(estado, &livro.avisos).await?,
+        avisos: avisos(estado, &livro.avisos, &mut sobra).await?,
         capitulos,
     })
 }
@@ -302,7 +451,12 @@ async fn pedir(url: &str, arquivo: axum::body::Bytes) -> Result<Livro, String> {
         .await
         .map_err(|_| "a resposta do conversor chegou incompleta".to_string())?
     {
-        if corpo.len() + parte.len() > RESPOSTA {
+        let teto = if status.is_success() {
+            RESPOSTA
+        } else {
+            RECUSA
+        };
+        if corpo.len() + parte.len() > teto {
             return Err(FORA_DO_ESPERADO.into());
         }
         corpo.extend_from_slice(&parte);
@@ -317,17 +471,28 @@ async fn pedir(url: &str, arquivo: axum::body::Bytes) -> Result<Livro, String> {
         .unwrap_or_else(|| "a conversão falhou".into()))
 }
 
-async fn converter(estado: &Estado, id: &str, arquivo: axum::body::Bytes) -> Result<(), Erro> {
+async fn converter(
+    estado: &Estado,
+    id: &str,
+    autor: i64,
+    arquivo: axum::body::Bytes,
+) -> Result<(), Erro> {
     let _vez = estado.importacoes.vez.lock().await;
     let feito = match pedir(&estado.cfg.conversor, arquivo).await {
-        Ok(livro) => match previa(estado, livro).await {
+        Ok(livro) => match previa(estado, autor, livro).await {
             Ok(p) => Ok(json!(p)),
             Err(Erro::Invalido(m)) => Err(m.to_string()),
+            Err(Erro::MuitasTentativas) => Err(MUITAS.to_string()),
             Err(e) => return Err(e),
         },
-        Err(m) => Err(linha(estado, &m)
-            .await?
-            .unwrap_or_else(|| "a conversão falhou".into())),
+        // A recusa também é texto do conversor: passa pela mesma conta.
+        Err(m) => match palpites(estado, autor, vec![&m]).await {
+            Ok(()) => Err(linha(estado, &m)
+                .await?
+                .unwrap_or_else(|| "a conversão falhou".into())),
+            Err(Erro::MuitasTentativas) => Err(MUITAS.to_string()),
+            Err(e) => return Err(e),
+        },
     };
     let (situacao, resultado, erro) = match feito {
         Ok(p) => ("pronta", Some(p), None),
@@ -365,15 +530,32 @@ pub(crate) async fn retomar(estado: &Estado) -> Result<(), sqlx::Error> {
     falhar(estado, None, motivo).await
 }
 
+/// Solta a vaga e encerra a tarefa, se ainda houver uma.
+fn abortar(estado: &Estado, id: &str) {
+    let vaga = estado.importacoes.vagas.lock().unwrap().remove(id);
+    if let Some(tarefa) = vaga.and_then(|v| v.tarefa) {
+        tarefa.abort();
+    }
+}
+
 /// Junto da limpeza de anexos: expira em 24 h e não deixa conversão presa.
 pub(crate) async fn limpar(estado: &Estado) -> Result<(), Falha> {
-    for sql in [
-        "DELETE FROM importacoes WHERE criado_em < clock_timestamp() - interval '24 hours'",
+    sqlx::query(
         "DELETE FROM importacoes_envios WHERE criado_em < clock_timestamp() - interval '1 hour'",
+    )
+    .execute(&estado.cfg.pool)
+    .await?;
+    for sql in [
+        "DELETE FROM importacoes WHERE criado_em < clock_timestamp() - interval '24 hours'
+         RETURNING id",
         "UPDATE importacoes SET estado = 'falhou', erro = 'a conversão não terminou; envie de novo'
-         WHERE estado = 'convertendo' AND criado_em < clock_timestamp() - interval '30 minutes'",
+         WHERE estado = 'convertendo' AND criado_em < clock_timestamp() - interval '30 minutes'
+         RETURNING id",
     ] {
-        sqlx::query(sql).execute(&estado.cfg.pool).await?;
+        let ids: Vec<String> = sqlx::query_scalar(sql).fetch_all(&estado.cfg.pool).await?;
+        for id in ids {
+            abortar(estado, &id);
+        }
     }
     Ok(())
 }
@@ -453,6 +635,9 @@ pub async fn enviar(
     if let Some(id) = minha_pendente(&estado, autor).await? {
         return Ok(pendente(&id));
     }
+    if no_limite(&estado, autor, false) {
+        return Err(Erro::MuitasTentativas);
+    }
     let id = anexos::novo_id()?;
     // Antes de ler o corpo: é a vaga que limita a memória.
     let lugar = reservar(&estado, &id, autor, tamanho)?;
@@ -461,7 +646,9 @@ pub async fn enviar(
         .await
         .map_err(|_| Erro::PedidoInvalido)?
         .map_err(|_| Erro::PedidoInvalido)?;
-    let nome = linha(&estado, envio.nome.as_deref().unwrap_or_default()).await?;
+    let nome = envio.nome.as_deref().unwrap_or_default();
+    palpites(&estado, autor, vec![nome]).await?;
+    let nome = linha(&estado, nome).await?;
     let mut tx = estado.cfg.pool.begin().await?;
     sqlx::query(
         "DELETE FROM importacoes WHERE autor_id = $1
@@ -491,10 +678,17 @@ pub async fn enviar(
     let (eles, este) = (estado.clone(), id.clone());
     let tarefa = tokio::spawn(async move {
         let _lugar = lugar;
-        if let Err(e) = converter(&eles, &este, arquivo).await {
-            eprintln!("importação falhou: {e:?}");
-            let _ = falhar(&eles, Some(&este), "a conversão falhou; envie de novo").await;
-        }
+        let feito =
+            tokio::time::timeout(PRAZO_TAREFA, converter(&eles, &este, autor, arquivo)).await;
+        let motivo = match feito {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => {
+                eprintln!("importação falhou: {e:?}");
+                "a conversão falhou; envie de novo"
+            }
+            Err(_) => "a conversão passou do prazo; envie de novo",
+        };
+        let _ = falhar(&eles, Some(&este), motivo).await;
     });
     if let Some(vaga) = estado.importacoes.vagas.lock().unwrap().get_mut(&id) {
         vaga.tarefa = Some(tarefa.abort_handle());
@@ -620,10 +814,7 @@ pub async fn cancelar(
     .fetch_optional(&estado.cfg.pool)
     .await?
     .ok_or(Erro::NaoEncontrado)?;
-    let vaga = estado.importacoes.vagas.lock().unwrap().remove(&apagada);
-    if let Some(tarefa) = vaga.and_then(|v| v.tarefa) {
-        tarefa.abort();
-    }
+    abortar(&estado, &apagada);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -771,7 +962,10 @@ fn entradas(
     let mut usados = HashSet::new();
     let mut capitulos = Vec::new();
     for p in paginas {
-        for (n, parte) in (1..).zip(secoes::partes(&p.texto, TEXTO)) {
+        // Juntar, dividir, aparar e cortar mudam a leitura do Markdown (um bloco recuado deixa
+        // de ser código): neutraliza de novo, antes e depois de cortar.
+        let inteira = conversor::neutralizar(&p.texto);
+        for (n, parte) in (1..).zip(secoes::partes(&inteira, TEXTO - 4096)) {
             let sufixo = if n > 1 {
                 format!("-p{n}")
             } else {
@@ -784,7 +978,7 @@ fn entradas(
                     titulo(&p.titulo, n, canal, &mut usados),
                     p.descricao.clone(),
                 ),
-                texto: parte.to_string(),
+                texto: conversor::neutralizar(parte),
             });
         }
     }
@@ -824,6 +1018,36 @@ fn recusa(status: StatusCode, corpo: Value) -> Response {
     (status, Json(corpo)).into_response()
 }
 
+/// A regra das outras escritas sobre o que a pessoa manda gravar: audita `texto.barrado` e 429
+/// depois de 5 senhas. Nome de grupo ou canal sai como `{erro, campo}`; o resto, como barrada,
+/// sem repetir o título que pode ser o próprio valor.
+async fn sanitizar(
+    estado: &Estado,
+    autor: i64,
+    campos: &[(&'static str, &str)],
+) -> Result<Option<Response>, Erro> {
+    let visiveis: Vec<String> = campos.iter().map(|c| sem_escape(c.1)).collect();
+    let mut todos = campos.to_vec();
+    todos.extend(
+        campos
+            .iter()
+            .zip(&visiveis)
+            .filter(|(c, v)| c.1 != v.as_str())
+            .map(|(c, v)| (c.0, v.as_str())),
+    );
+    let motivo = match documentos::sanitizar(estado, autor, &todos).await {
+        Ok(()) => return Ok(None),
+        Err(Erro::PareceSenha(c)) if !["grupo", "canal"].contains(&c) => SUSPEITA,
+        Err(Erro::PareceChave(c)) if !["grupo", "canal"].contains(&c) => "chave ou token de acesso",
+        Err(e) => return Err(e),
+    };
+    Ok(Some(recusa(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        json!({ "erro": "há páginas barradas; nada foi gravado",
+                "barradas": [{ "pagina": null, "linha": null, "motivo": motivo }] }),
+    )))
+}
+
 pub async fn aplicar(
     State(estado): State<Arc<Estado>>,
     eu: Autenticado,
@@ -838,9 +1062,25 @@ pub async fn aplicar(
         .previa
         .ok_or(Erro::Invalido("a conversão ainda não terminou ou falhou"))?;
     let (grupo, canal) = (a.grupo.trim(), a.canal.trim());
+    canais::validar(grupo, None)?;
+    canais::validar(canal, None)?;
+    let mut mandados = vec![("grupo", grupo), ("canal", canal)];
+    for item in &a.capitulos {
+        let cortes = item.dividir.iter().map(|d| (&d.titulo, &d.descricao));
+        for (titulo, descricao) in [(&item.titulo, &item.descricao)].into_iter().chain(cortes) {
+            mandados.extend(titulo.as_deref().map(|t| ("titulo", t)));
+            mandados.extend(descricao.as_deref().map(|d| ("descricao", d)));
+        }
+    }
+    if let Some(resposta) = sanitizar(&estado, autor, &mandados).await? {
+        return Ok(resposta);
+    }
     for (campo, nome) in [("grupo", grupo), ("canal", canal)] {
-        canais::validar(nome, None)?;
-        if barrado(&estado, nome).await?.is_some() {
+        if barrado_no_livro(&estado, nome)
+            .await
+            .map_err(falha)?
+            .is_some()
+        {
             return Err(Erro::PareceSenha(campo));
         }
     }
@@ -888,13 +1128,27 @@ pub async fn aplicar(
         }
     };
     let paginas = montar(&previa, &a.capitulos)?;
-    let entradas = entradas(
-        paginas,
-        canal,
-        previa.autor.as_deref(),
-        &i.arquivo,
-        &hex(&i.sha256),
-    )?;
+    let (nome, arquivo, sha256) = (canal.to_string(), i.arquivo.clone(), hex(&i.sha256));
+    let entradas = tokio::task::spawn_blocking(move || {
+        entradas(paginas, &nome, previa.autor.as_deref(), &arquivo, &sha256)
+    })
+    .await
+    .map_err(|e| Erro::Interno(e.to_string()))??;
+    // O texto final: juntar pode remontar uma senha que estava partida.
+    let finais: Vec<(&'static str, &str)> = entradas
+        .iter()
+        .flat_map(|e| {
+            let c = &e.cabecalho;
+            [
+                ("titulo", c.titulo.as_str()),
+                ("descricao", c.descricao.as_deref().unwrap_or_default()),
+                ("conteudo", e.texto.as_str()),
+            ]
+        })
+        .collect();
+    if let Some(resposta) = sanitizar(&estado, autor, &finais).await? {
+        return Ok(resposta);
+    }
     let titulos: HashMap<String, String> = entradas
         .iter()
         .map(|e| (e.caminho.clone(), e.cabecalho.titulo.clone()))
@@ -933,7 +1187,10 @@ pub async fn aplicar(
         let barradas: Vec<Value> = r
             .barradas
             .iter()
-            .map(|b| json!({ "pagina": titulos.get(&b.caminho), "linha": b.linha, "motivo": b.motivo }))
+            .map(|b| {
+                json!({ "pagina": titulos.get(&b.caminho), "linha": b.linha,
+                    "motivo": generico(&b.motivo) })
+            })
             .collect();
         return Ok(recusa(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -972,7 +1229,15 @@ mod testes {
     #[test]
     fn acha_as_barras_que_o_conversor_partiu() {
         let t = conversor::quebrar_marcas("um\nx ||Valor-99|| y\nsolto ||aqui\n");
-        assert_eq!(escondidas(&t), [2]);
+        assert_eq!(escondidas(&sem_escape(&t)), [2]);
+    }
+
+    #[test]
+    fn desfaz_o_escape_da_conversao() {
+        let senha = "Ab<9x&kLm2";
+        let escapado = conversor::neutralizar(&format!("um\n{senha}\n"));
+        assert_ne!(escapado, format!("um\n{senha}\n"));
+        assert_eq!(sem_escape(&escapado), format!("um\n{senha}\n"));
     }
 
     #[test]

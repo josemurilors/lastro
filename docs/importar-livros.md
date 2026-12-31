@@ -59,6 +59,7 @@ O tipo é o do conteúdo, nunca o do nome.
 - As páginas nascem "não revisado", como o resto do espaço IA.
 
 ## Conversão isolada
+A API só aceita conexão do próprio contêiner e do Caddy: o conversor não abre pedido nela. Depois de cada arquivo, processo que tenha escapado do prazo (`setsid`) é encerrado.
 
 Livro baixado da internet é entrada não confiável, e leitor de PDF é alvo comum. Por isso ela **não roda na API**, que tem acesso às senhas do banco e do cofre.
 
@@ -84,7 +85,9 @@ Os valores de PDF e OCR são ponto de partida: medir com livros reais antes de f
 ## Onde fica
 - Tabela `importacoes`: id aleatório, autor, nome e SHA-256 do arquivo, estado, resultado em JSON, criada em. Só o autor vê. Some ao importar, ao cancelar ou depois de 24 h. Uma por pessoa.
 - Enquanto converte, o arquivo fica só na memória da API (até 500 MB somados). Se a API reiniciar, a importação fica em `falhou` e pede novo envio.
-- Linha com cara de senha, chave ou `||valor||` é trocada por um marcador antes de a prévia ser gravada. Para pôr o texto certo, edite a página depois de importar.
+- Linha com cara de senha (inclusive em bloco de código), chave, senha cadastrada ou `||valor||` é trocada por um marcador antes de a prévia ser gravada; a conferência olha o texto também sem o escape da conversão. Para pôr o texto certo, edite a página depois de importar.
+- Senha cadastrada conta no limite de palpites das outras escritas: cada uma, uma vez por arquivo; acima de 5 em 15 minutos a importação falha e nada dela é mostrado. O `motivo` não a distingue de uma linha com cara de senha.
+- A resposta do conversor vai até 32 MB, com até 2.000 avisos (o resto é descartado), e a tarefa inteira tem 25 minutos.
 - **O arquivo original não é guardado.** Fica o SHA-256 em "Sobre o livro".
 - A gravação usa a do [pacote](pacote.md), com `livro-<id aleatório>` como identidade, guardada no canal (`canais.livro`, com o SHA-256 do arquivo; só o mesmo arquivo atualiza): o nome não serve, porque o pacote procura só por identidade e caminho, e dois livros homônimos se misturariam. Atualizar não duplica nem sobrescreve o que foi editado no Lastro.
 - No modo livro, **qualquer conflito ou página barrada cancela a gravação inteira**. O pacote de terminal continua gravando o que dá. Descrição editada no Lastro também conta como conflito; hoje o pacote a sobrescreve. 
@@ -117,7 +120,7 @@ O corpo é o arquivo, com `Content-Length` (o `fetch` com um `File` manda sozinh
 |---|---|
 | 409 `{"erro", "id"}` | já há uma importação sua convertendo ou pronta: mostre-a ou cancele |
 | 422 | arquivo vazio, acima de `LIVRO_MAX_MB` ou sem `Content-Length`; envio seu ainda em andamento |
-| 429 | 20 envios na última hora |
+| 429 | 20 envios na última hora, ou 5 palpites de senha em 15 minutos |
 | 503 | conversor desligado (o texto diz como ligar), ou fila cheia (5 arquivos ou 500 MB) |
 
 ### Estado e prévia
@@ -178,7 +181,8 @@ Nas recusas nada é gravado e a prévia continua:
 |---|---|
 | 409 | `{"erro", "pode_atualizar": true ou false}`: já existe canal com o nome; `true` só se veio do mesmo arquivo |
 | 409 | `{"erro", "conflitos": [{"pagina": "título ou null", "motivo"}]}`: editada, arquivada ou movida no Lastro |
-| 422 | `{"erro", "barradas": [{"pagina", "linha", "motivo"}]}` |
+| 422 | `{"erro", "barradas": [{"pagina", "linha", "motivo"}]}`; `pagina` e `linha` são `null` quando um título, descrição ou texto mandado traz senha cadastrada ou chave |
+| 429 | `{"erro": "muitas tentativas, aguarde"}`: 5 palpites de senha em 15 minutos |
 | 422 | `{"erro"}`: prévia não pronta, lista vazia ou fora de ordem, título vazio, descrição longa, grupo arquivado, ou `atualizar` sem o livro no grupo |
 | 422 | `{"erro", "campo": "grupo" ou "canal"}`: nome com senha ou chave |
 

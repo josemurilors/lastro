@@ -23,6 +23,7 @@ use crate::{
     erro::Erro,
     estado::{Config, Estado},
     fila::{self, Mudanca},
+    importacoes::barrado_no_livro,
     sessao::{self, Autenticado},
 };
 
@@ -163,6 +164,13 @@ pub(crate) async fn barrado(
     if let Some(achado) = barrado_no_texto(texto) {
         return Ok(Some(achado));
     }
+    Ok(linha_da_senha(estado, texto)
+        .await?
+        .map(|n| (n, "senha cadastrada")))
+}
+
+/// Em que linha o texto passa a conter uma senha cadastrada.
+pub(crate) async fn linha_da_senha(estado: &Estado, texto: &str) -> Result<Option<usize>, Falha> {
     if !tem_senha(estado, texto).await? {
         return Ok(None);
     }
@@ -181,7 +189,7 @@ pub(crate) async fn barrado(
             a = meio + 1;
         }
     }
-    Ok(Some((a + 1, "senha cadastrada")))
+    Ok(Some(a + 1))
 }
 
 struct Documento {
@@ -832,13 +840,13 @@ async fn conferir(estado: &Estado, e: &Entrada) -> Result<Option<Barrada>, Falha
     if descricao.len() > 160 {
         return barrada(None, "descrição passa de 160 bytes");
     }
-    if barrado(estado, &c.titulo).await?.is_some() {
+    if barrado_no_livro(estado, &c.titulo).await?.is_some() {
         return barrada(None, "senha ou chave no título");
     }
-    if let Some((_, motivo)) = barrado(estado, descricao).await? {
+    if let Some((_, motivo)) = barrado_no_livro(estado, descricao).await? {
         return barrada(None, motivo);
     }
-    match barrado(estado, &e.texto).await? {
+    match barrado_no_livro(estado, &e.texto).await? {
         Some((linha, motivo)) => barrada(Some(linha), motivo),
         None => Ok(None),
     }
@@ -902,6 +910,8 @@ pub(crate) async fn gravar(
             }
         }
     }
+    // Antes da trava: com ela presa, pedir outra conexão pode esgotar o pool e parar tudo.
+    let rotulos = rotulos(estado).await?;
     // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
     // Mesma fila das permissões: o grupo novo nasce com lista, e duas importações não criam em dobro.
     let mut m = Mudanca::abrir(estado, eu).await?;
@@ -1043,7 +1053,6 @@ pub(crate) async fn gravar(
         }
     }
 
-    let rotulos = rotulos(estado).await?;
     let mut novas = Vec::new();
     let (mut atualizadas, mut so_origem) = (Vec::new(), Vec::new());
     let mut descritas = Vec::new();
@@ -1140,20 +1149,19 @@ pub(crate) async fn gravar(
         .collect();
     r.barradas = barradas;
     antes(&r);
-    if aplicar && !r.barradas.is_empty() {
-        sessao::auditar(
-            estado,
-            Some(autor),
-            "texto.barrado",
-            // Sem nome de pacote nem de grupo: o id é o que decide quem vê o evento.
-            json!({ "origem": "pacote", "arquivos": r.barradas.len(),
-                    "grupo_id": grupo.as_ref().map(|g| g.0) }),
-        )
-        .await?;
-    }
+    let barrados = (aplicar && !r.barradas.is_empty()).then(|| {
+        // Sem nome de pacote nem de grupo: o id é o que decide quem vê o evento.
+        json!({ "origem": "pacote", "arquivos": r.barradas.len(),
+                "grupo_id": grupo.as_ref().map(|g| g.0) })
+    });
     let barra = !r.barradas.is_empty() && (tudo_ou_nada || !pular_barradas);
     // Sair sem `commit` desfaz a transação.
     if !aplicar || barra || (tudo_ou_nada && !r.conflitos.is_empty()) {
+        // A auditoria usa outra conexão: solta a trava antes.
+        drop(m);
+        if let Some(d) = barrados {
+            sessao::auditar(estado, Some(autor), "texto.barrado", d).await?;
+        }
         return Ok(r);
     }
 
@@ -1305,6 +1313,9 @@ pub(crate) async fn gravar(
         auditar(&mut m.tx, autor, "pacote.importado", &nome, detalhes).await?;
     }
     m.tx.commit().await?;
+    if let Some(d) = barrados {
+        sessao::auditar(estado, Some(autor), "texto.barrado", d).await?;
+    }
     r.gravado = true;
     r.categoria = Some(categoria);
     Ok(r)
