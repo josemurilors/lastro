@@ -35,10 +35,10 @@ Use o caminho absoluto até este repositório. `LASTRO_URL` usa `https://lastro.
 ### Claude Code
 
 ```bash
-claude mcp add --scope user --transport stdio \
+claude mcp add lastro --scope user --transport stdio \
   --env "LASTRO_TOKEN_ARQUIVO=$HOME/.config/lastro/token" \
   --env "LASTRO_CA=$HOME/.config/lastro/caddy-ca.pem" \
-  lastro -- python3 /caminho/absoluto/lastro/ferramentas/lastro-mcp.py
+  -- python3 /caminho/absoluto/lastro/ferramentas/lastro-mcp.py
 ```
 
 Confira com `claude mcp list`. [Documentação do Claude Code](https://code.claude.com/docs/pt/mcp-quickstart)
