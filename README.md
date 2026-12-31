@@ -180,6 +180,7 @@ testes/migracao.sh # migração de permissões sobre dados ao acaso
 testes/pacote.sh   # levar e trazer Markdown (pede a imagem construída e Python com PyYAML)
 testes/copia.sh    # cópia, desastre e restauração (pede rclone e a imagem construída)
 testes/api.sh      # API e cliente do cofre, com Postgres e OpenBao descartáveis
+python3 testes/hook.py # consulta automática do Claude Code, contra API falsa
 testes/identidade.sh # do zero por infra/instalar.sh, sem login, recusas de subida (pede npm ci em web/)
 cd web && npm ci && npm run build && npm test && cd ..   # npm test pede Node 24
 docker compose build && testes/telas.sh   # telas no navegador, em instalação descartável

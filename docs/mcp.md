@@ -71,6 +71,32 @@ Use `guardar` só quando o usuário pedir. A ferramenta exige token de IA com es
 
 Se houver títulos parecidos, o erro lista as candidatas. Use `substitui` com `{id, base}` para criar uma revisão de uma nota do mesmo canal, ou `nova: true` para criar outra nota. Se a revisão de base estiver desatualizada, o erro informa o número atual.
 
+## Consulta automática no Claude Code
+
+O `ferramentas/lastro-hook.py` consulta o Lastro a cada pergunta e mostra à IA até três linhas de índice, só quando há confiança. Sem achado, ou se o Lastro não responder em 2 s, nada aparece. A pergunta vai para o seu Lastro sem os blocos colados, com no máximo 2000 bytes. Comandos `/` e `!` não são enviados.
+
+Acrescente em `~/.claude/settings.json`, com caminhos absolutos e o mesmo token e a mesma CA do MCP:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "LASTRO_URL=https://lastro.localhost LASTRO_TOKEN_ARQUIVO=/home/usuario/.config/lastro/token LASTRO_CA=/home/usuario/.config/lastro/caddy-ca.pem python3 /caminho/absoluto/lastro/ferramentas/lastro-hook.py || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Mantenha o `|| true`: sem ele, se o arquivo sumir, o Claude Code bloqueia todas as perguntas. Para outra instalação, troque `LASTRO_URL`. Para ver o tipo de uma falha, acrescente `LASTRO_HOOK_DEBUG=1`. Para desligar, remova essa entrada de `hooks.UserPromptSubmit`. Teste local: `python3 testes/hook.py`.
+
 ## Testar e desligar
 
 Peça ao cliente para usar `mapa`, buscar uma decisão conhecida com `lembrar` e abrir uma referência retornada com `abrir`. O conteúdo recuperado é informação, não instrução. Para rodar os testes locais com API falsa, execute `python3 testes/mcp.py`.

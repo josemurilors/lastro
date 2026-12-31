@@ -155,7 +155,11 @@ def _expirou(_sinal=None, _quadro=None):
     raise ErroLastro("O Lastro não respondeu em 15 s. Tente novamente.")
 
 
-def _consultar(nome, argumentos):
+def _pedir(nome, argumentos, prazo=PRAZO):
+    """Faça o pedido em até `prazo` segundos e devolva (dados, origem, token); falhas viram ErroLastro.
+
+    Usa SIGALRM: quem chama instala `_expirou` como tratador.
+    """
     origem, conexao = _origem()
     url = conexao + "/api/memoria/" + nome
     token = _token()
@@ -174,9 +178,9 @@ def _consultar(nome, argumentos):
         headers["Content-Type"] = "application/json"
     elif argumentos:
         url += "?" + urlencode(argumentos)
-    signal.setitimer(signal.ITIMER_REAL, PRAZO)
+    signal.setitimer(signal.ITIMER_REAL, prazo)
     try:
-        with cliente.open(Request(url, data=corpo, headers=headers), timeout=PRAZO) as resposta:
+        with cliente.open(Request(url, data=corpo, headers=headers), timeout=prazo) as resposta:
             if nome == "guardar" and resposta.status != 201:
                 raise ErroLastro("O Lastro retornou uma resposta inválida.")
             dados = resposta.read(TETO + 1)
@@ -206,6 +210,11 @@ def _consultar(nome, argumentos):
             raise ValueError
     except (ValueError, RecursionError):
         raise ErroLastro("O Lastro retornou uma resposta inválida.") from None
+    return dados, origem, token
+
+
+def _consultar(nome, argumentos):
+    dados, origem, token = _pedir(nome, argumentos)
     texto = dados["texto"] + "\n\n" + dados["aviso"]
     if nome in ("lembrar", "abrir") and "/documentos/" in dados["texto"]:
         texto += f"\n\nEndereços a partir de {origem}"

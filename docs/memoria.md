@@ -36,6 +36,16 @@ As três rotas de leitura aceitam a sessão da tela, token de IA e token de pess
 
 Em `abrir`, use o id, `[id]`, `id#seção`, `[[Título]]` ou o título direto. O título aceita `.md` opcional, caixa e acentos livres, e o nome sem a pasta (`steam-linux` para `conhecimento/steam-linux`) vale quando nenhum título inteiro coincide. Codifique o `#` no parâmetro como `%23`. Títulos e seções ambíguos retornam as referências candidatas. `[[123]]` é título, não id, e um `#` sem seção é recusado. Cada pergunta e a referência vão até 2000 bytes. Se a nota não for encontrada, a resposta traz até cinco títulos visíveis parecidos.
 
+### Só o índice
+
+Com `"indice": true`, `lembrar` serve à consulta automática: `texto` vem vazio quando nada é confiável, ou com até 3 linhas `[id] Título — descrição · /documentos/id?v=rev` (300 bytes por linha, 900 no total ou `limite_bytes`, se menor), e a resposta ganha `"indice": true`.
+
+- Tudo é por nota (`memoria_indice.sql`), sem trigramas nem a fusão da busca. Com `N` notas visíveis e `notas(t)` as que têm o termo num trecho atual ou no título, `idf(t) = ln((1+N)/(1+notas(t)))`; termo que nenhuma tem fica fora da conta.
+- Evidência: os termos da pergunta num trecho ou no título (o título sozinho vale, mesmo sem trecho indexado). `S` é a soma dos IDF; cobertura é `S` sobre a soma dos termos conhecidos.
+- A nota entra com `S >= 1,27 * ln(1+N)`, cobertura de 0,35 e dois termos; ou com um termo do título presente em até 5 notas e cobertura de 0,5. Ordem: maior `S`, maior cobertura, id.
+- Nota `-historico` só aparece se não houver outra, depois de omitidas as que têm senha.
+- Sem vetores, sem indexação no pedido (o corpo de nota recém-escrita espera a tarefa de fundo) e sem aviso de fontes. Prazo de 1,5 s no servidor.
+
 ## Citação e fontes
 
 Contrato em [fontes.md](fontes.md).
