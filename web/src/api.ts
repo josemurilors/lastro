@@ -59,11 +59,15 @@ const semResposta = (leitura: boolean, status = 0) =>
     : new ErroApi(status, { erro: 'sem resposta do servidor: pode já ter sido salvo. Confira antes de enviar de novo' }, true)
 
 /** Chama `/api`. Um 401 fora da entrada significa sessão vencida e reabre a tela de entrar. */
-export async function api<T = void>(metodo: string, rota: string, corpo?: unknown): Promise<T> {
-  const leitura = repetivel(metodo, rota)
+export async function api<T = void>(metodo: string, rota: string, corpo?: unknown, sinal?: AbortSignal): Promise<T> {
+  // Imagem vai crua. Reenviar não duplica nada visível (o que sobra some em 24 h) e quem envia
+  // já vê o andamento e pode cancelar, então não há aviso de demora.
+  const arquivo = corpo instanceof Blob
+  const leitura = arquivo || repetivel(metodo, rota)
   const corte = new AbortController()
+  sinal?.addEventListener('abort', () => corte.abort())
   let lenta = false
-  const relogio = setTimeout(() => {
+  const relogio = arquivo ? undefined : setTimeout(() => {
     lenta = true
     if (leitura) leiturasLentas.add(corte)
     else gravacoesLentas++
@@ -77,9 +81,9 @@ export async function api<T = void>(metodo: string, rota: string, corpo?: unknow
       signal: corte.signal,
       headers: {
         ...(metodo !== 'GET' && csrf ? { 'x-csrf': csrf } : {}),
-        ...(corpo === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(corpo === undefined ? {} : { 'content-type': arquivo ? 'application/octet-stream' : 'application/json' }),
       },
-      body: corpo === undefined ? undefined : JSON.stringify(corpo),
+      body: corpo === undefined ? undefined : arquivo ? corpo : JSON.stringify(corpo),
     })
     dados = r.status === 204 ? undefined : await r.json().catch(() => ({}))
   } catch {

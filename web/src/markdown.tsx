@@ -1,5 +1,6 @@
-import { createContext, memo, type ReactNode, useContext, useState } from 'react'
+import { createContext, memo, type ReactNode, useContext } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import { Anexo } from './anexo'
 import type { Item, Segredo } from './api'
 import { Link } from './comum'
 import { Revelar } from './segredo'
@@ -69,13 +70,6 @@ function Ligacao({ href, children }: { href?: string; children?: ReactNode }) {
     </a>
   ) : (
     <span>{children}</span>
-  )
-}
-
-function Anexo({ id, alt }: { id: string; alt?: string }) {
-  const [falhou, falhar] = useState(false)
-  return falhou ? <span>imagem indisponível</span> : (
-    <img src={`/api/anexos/${id}`} alt={alt || 'imagem'} style={{ maxWidth: '100%' }} onError={() => falhar(true)} />
   )
 }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import AxeBuilder from '@axe-core/playwright'
 import { chromium } from 'playwright'
 import { readFileSync } from 'node:fs'
+import { crc32, deflateSync } from 'node:zlib'
 
 const { URL: BASE, LOGIN, SENHA, NOVA_SENHA, CAPTURAS } = process.env
 const SEGREDO = 'Cabo-Azul-7719'
@@ -23,7 +24,7 @@ async function sessao(extra) {
   pagina.on('console', (m) => {
     if (m.type() !== 'error' && m.type() !== 'warning') return
     // O navegador anota toda resposta de erro; estas o roteiro provoca de propósito.
-    const status = m.text().match(/status of (401|404|409|422|428|503)/)?.[1]
+    const status = m.text().match(/status of (401|404|409|410|422|428|503)/)?.[1]
     if (status) esperados.set(status, (esperados.get(status) ?? 0) + 1)
     else if (quedaProvocada && m.text().includes('net::ERR_FAILED')) return
     else problemas.push(`console: ${m.text()}`)
@@ -215,6 +216,99 @@ async function semCofre(p) {
   passo('tela de segredos sem cofre')
 }
 
+/** PNG de 8×8 numa cor só, montado aqui: o roteiro não depende de arquivo de imagem. */
+function png() {
+  const parte = (tipo, dados) => {
+    const b = Buffer.alloc(dados.length + 12)
+    b.writeUInt32BE(dados.length, 0)
+    b.write(tipo, 4)
+    dados.copy(b, 8)
+    b.writeUInt32BE(crc32(b.subarray(4, 8 + dados.length)), 8 + dados.length)
+    return b
+  }
+  const cabecalho = Buffer.from([0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0])
+  const linha = Buffer.from([0, ...Array(8).fill([180, 80, 40]).flat()])
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), parte('IHDR', cabecalho), parte('IDAT', deflateSync(Buffer.concat(Array(8).fill(linha)))), parte('IEND', Buffer.alloc(0))])
+}
+
+/** Escolher, colar e arrastar; falha, cancelamento, publicar, ampliar e apagar de vez. */
+async function imagens(p) {
+  const arquivo = { name: 'rack.png', mimeType: 'image/png', buffer: png() }
+  await irAoCanal(p, 'reforma')
+  const form = await novaPagina(p)
+  await campo(form, 'Título').fill('Foto do rack')
+  await campo(form, 'Texto do bloco 1').fill('Antes da troca.')
+  const escolher = form.locator('input[type=file]')
+  await escolher.setInputFiles({ name: 'desenho.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') })
+  await visivel(form.getByText(/Só imagens PNG, JPEG ou WebP/))
+  await visivel(form.getByText(/Confira se não há senha na imagem/))
+
+  await p.route('**/api/anexos', (r) => r.fulfill({ status: 503, json: { erro: 'tratamento de imagens ocupado, tente de novo' } }))
+  await escolher.setInputFiles(arquivo)
+  const repetir = botao(form, 'Tentar de novo o envio do bloco 2')
+  await repetir.waitFor()
+  assert.ok(await botao(form, 'Publicar').isDisabled())
+  await visivel(form.getByRole('status').filter({ hasText: '1 imagem não enviada' }))
+  assert.equal(await campo(form, 'Texto do bloco 1').inputValue(), 'Antes da troca.')
+  await p.unroute('**/api/anexos')
+  await repetir.focus()
+  await p.keyboard.press('Enter')
+  await form.locator('[data-bloco] img').waitFor()
+
+  // O pedido fica retido até o Cancelar.
+  await p.route('**/api/anexos', () => {})
+  await escolher.setInputFiles(arquivo)
+  await visivel(form.getByRole('status').filter({ hasText: '1 imagem sendo enviada' }))
+  await capturar(p, 'imagem-enviando', false)
+  await botao(form, 'Cancelar o envio do bloco 3').click()
+  await visivel(form.getByText('Envio cancelado.'))
+  await p.unroute('**/api/anexos')
+  await botao(form, 'Remover bloco 3').click()
+
+  const bytes = [...arquivo.buffer]
+  await p.evaluate(async (b) => navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(b)], { type: 'image/png' }) })]), bytes)
+  await campo(form, 'Descrição da imagem do bloco 2').focus()
+  await p.keyboard.press('Control+V')
+  await form.locator('[data-bloco] img').nth(1).waitFor()
+  const solto = await p.evaluateHandle((b) => {
+    const d = new DataTransfer()
+    d.items.add(new File([new Uint8Array(b)], 'solta.png', { type: 'image/png' }))
+    return d
+  }, bytes)
+  await form.dispatchEvent('drop', { dataTransfer: solto })
+  await form.locator('[data-bloco] img').nth(2).waitFor()
+  await campo(form, 'Descrição da imagem do bloco 2').fill('rack [antes]')
+  await visivel(form.getByText(/^Sem descrição/))
+  await botao(form, 'Publicar').click()
+  await visivel(titulo(p, 'Foto do rack'))
+
+  await botao(p, 'Editar').click()
+  const edicao = p.getByRole('form', { name: 'Editar Foto do rack' })
+  assert.equal(await campo(edicao, 'Descrição da imagem do bloco 2').inputValue(), 'rack [antes]')
+  await botao(edicao, 'Cancelar').click()
+
+  const imagem = centro(p).getByRole('button', { name: 'rack [antes]' })
+  await imagem.focus()
+  await p.keyboard.press('Enter')
+  const grande = p.getByRole('dialog', { name: 'rack [antes]' })
+  await grande.waitFor()
+  await capturar(p, 'imagem-ampliada')
+  await p.keyboard.press('Escape')
+  await grande.waitFor({ state: 'detached' })
+  assert.ok(await imagem.evaluate((e) => e === document.activeElement), 'o foco não voltou à imagem')
+
+  await imagem.click()
+  await botao(grande, 'Apagar de vez…').click()
+  await campo(grande, 'Motivo').fill('senha à mostra')
+  await botao(grande, 'Apagar de vez').click()
+  const confirmar = p.getByRole('dialog', { name: 'Confirme sua senha' })
+  const apagada = centro(p).getByText(/^imagem apagada por /)
+  await confirmar.or(apagada).first().waitFor()
+  if (await confirmar.count()) await confirmarSenha(p)
+  await apagada.waitFor()
+  passo('imagens: escolher, colar, arrastar, falha, cancelar, publicar, ampliar e apagar de vez')
+}
+
 async function completo(p) {
   await p.goto('/')
   await entrar(p)
@@ -403,6 +497,8 @@ async function completo(p) {
   assert.equal(await corpo.locator('img, script, a[href^="javascript:" i]').count(), 0)
   await corpo.getByText('clique').last().click()
   passo('HTML e javascript: não executam')
+
+  await imagens(p)
 
   await irAoCanal(p, 'reforma')
   const restricao = p.getByRole('dialog', { name: 'Quem acessa #reforma' })

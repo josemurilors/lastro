@@ -9,10 +9,14 @@ export type Bloco =
   /** `marcador` é o `{{secret:id}}` já guardado; `valor`, o que ainda vai para o cofre. */
   | { tipo: 'senha'; nome: string; valor: string; marcador: string; bruto: string }
   | { tipo: 'codigo'; linguagem: string; codigo: string; bruto: string }
+  /** `id` vazio: envio não terminado, que não entra no Markdown. */
+  | { tipo: 'imagem'; id: string; alt: string; bruto: string }
 
 const CERCA = /^(`{3,}|~{3,})([^`\n]*?)[ \t\r]*$/
 const SENHA = /^([^\s:|{}`#>*\-][^:|{}\n]{0,59}): (\{\{secret:[0-9a-f]{8}\}\}|\|\|(?:(?!\|\|).)+\|\|)[ \t\r]*$/
 const CAMPO = /^([^\s:|`#>*\-][^:|\n]{0,39}): +([^\s](?:.*[^\s])?)[ \t\r]*$/
+// Só a linha que é a imagem e nada mais vira bloco.
+const IMAGEM = /^!\[((?:\\.|[^\\[\]])*)\]\(anexo:([0-9a-f]{32})\)[ \t\r]*$/
 export const NOME_DE_SENHA = /(senha|pin\b|password|chave)/i
 
 const linhasDe = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? []
@@ -38,6 +42,7 @@ export function analisar(md: string): Bloco[] {
     const l = semFim(linhas[i])
     const cerca = CERCA.exec(l)
     const senha = SENHA.exec(l)
+    const imagem = IMAGEM.exec(l)
     if (cerca) {
       const fim = fechaCerca(i, cerca[1])
       if (fim < 0) {
@@ -47,6 +52,9 @@ export function analisar(md: string): Bloco[] {
       fecharTexto()
       blocos.push({ tipo: 'codigo', linguagem: cerca[2], codigo: semFim(linhas.slice(i + 1, fim).join('')), bruto: linhas.slice(i, fim + 1).join('') })
       i = fim
+    } else if (imagem) {
+      fecharTexto()
+      blocos.push({ tipo: 'imagem', alt: imagem[1].replace(/\\([\\[\]`<])/g, '$1'), id: imagem[2], bruto: linhas[i] })
     } else if (senha) {
       fecharTexto()
       const guardada = senha[2].startsWith('{{')
@@ -71,6 +79,8 @@ export function analisar(md: string): Bloco[] {
 /** Markdown de um bloco editado, sem a linha em branco que o separa do próximo. */
 export function gerar(b: Bloco): string {
   if (b.tipo === 'texto') return b.texto
+  // Colchete, crase e `<` na descrição não podem desmontar a imagem.
+  if (b.tipo === 'imagem') return b.id ? `![${b.alt.replace(/[\\[\]`<]/g, '\\$&')}](anexo:${b.id})` : ''
   if (b.tipo === 'campos') return b.campos.filter((c) => c.nome || c.valor).map((c) => `${c.nome}: ${c.valor}`).join('\n')
   if (b.tipo === 'senha') return `${b.nome || 'Senha'}: ${b.valor ? `||${b.valor}||` : b.marcador}`
   let cerca = '```'
@@ -99,7 +109,7 @@ export function suspeitas(md: string): number[] {
     if (m) cerca = cerca ? (m[1][0] === cerca ? '' : cerca) : m[1][0]
     else if (!cerca) {
       const c = /^\s*(?:[-*]\s+)?([^:]{1,40}):\s*(\S.*)$/.exec(l)
-      if (c && NOME_DE_SENHA.test(c[1]) && !/^(\{\{secret:|\|\|)/.test(c[2])) achadas.push(i)
+      if (c && !IMAGEM.test(l) && NOME_DE_SENHA.test(c[1]) && !/^(\{\{secret:|\|\|)/.test(c[2])) achadas.push(i)
     }
   })
   return achadas

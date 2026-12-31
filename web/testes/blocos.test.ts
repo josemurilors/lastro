@@ -43,3 +43,24 @@ test('mostra o que vai para o cofre', () => {
   for (const t of ['```sh\ntrue || false || echo\n```', 'use a || b no script', '`a || b`', 'vazio ||||']) assert.deepEqual(v(t), [], t)
   for (const t of ['Senha: ||abc', 'abc||', '||duas\nlinhas||', '||a|| e ||b']) assert.equal(vaoParaOCofre(t), null, t)
 })
+
+const ID = '0123456789abcdef0123456789abcdef'
+
+test('imagem vira bloco e volta, com a descrição intacta', () => {
+  for (const alt of ['', 'tela do roteador', 'a [b] \\c `d` <e>', 'Senha: x', '![outra](anexo:x)']) {
+    const md = gerar({ tipo: 'imagem', id: ID, alt, bruto: '' })
+    assert.deepEqual(analisar(md), [{ tipo: 'imagem', id: ID, alt, bruto: md }], md)
+  }
+  const md = `antes\n![foto: rack](anexo:${ID})\n\ndepois`
+  assert.deepEqual(analisar(md).map((b) => b.tipo), ['texto', 'imagem', 'texto'])
+  assert.equal(serializar(analisar(md)), md)
+  assert.deepEqual(suspeitas(`![senha: abc](anexo:${ID})`), [])
+  for (const fora of [`ver ![a](anexo:${ID}) aqui`, `![a](https://x/y.png)`, '```\n![a](anexo:' + ID + ')\n```'])
+    assert.ok(analisar(fora).every((b) => b.tipo !== 'imagem'), fora)
+})
+
+test('envio não terminado não deixa nada no Markdown salvo', () => {
+  const pendente: Bloco = { tipo: 'imagem', id: '', alt: 'rack', bruto: '' }
+  assert.equal(gerar(pendente), '')
+  assert.equal(serializar([{ tipo: 'texto', texto: 'a', bruto: 'a' }, pendente]).trim(), 'a')
+})

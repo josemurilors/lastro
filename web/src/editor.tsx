@@ -5,19 +5,24 @@ import { analisar, type Bloco, deFicha, esconder, mudar, pareceFicha, serializar
 import { acharCanal } from './canais'
 import { TIPOS } from './canal'
 import { Aviso, Campo, Conferir, Envio, Link, nome, useCampos } from './comum'
+import { Anexo } from './anexo'
 import { App } from './contexto'
 import { comparar, Diff } from './diff'
-import { assinarEnvios, assinatura, avisarEnvios, type BlocoEd, emEnvio, falhas, type Rascunho, rascunhos, sujo } from './rascunhos'
+import { aceita, faltam, RECUSA } from './envios'
+import { assinarEnvios, assinatura, avisarEnvios, type BlocoEd, emEnvio, falhas, imagens, type Rascunho, rascunhos, semEnvio, sujo } from './rascunhos'
 
 let proximo = 1
 const comChave = (b: Bloco): BlocoEd => ({ ...b, k: proximo++ })
-const VAZIOS: Record<Bloco['tipo'], () => Bloco> = {
+/** Tipos que se escolhem vazios; a imagem nasce de um arquivo. */
+type TipoEscrito = Exclude<Bloco['tipo'], 'imagem'>
+const VAZIOS: Record<TipoEscrito, () => Bloco> = {
   texto: () => ({ tipo: 'texto', texto: '', bruto: '' }),
   campos: () => ({ tipo: 'campos', campos: [{ nome: '', valor: '' }], bruto: '' }),
   senha: () => ({ tipo: 'senha', nome: 'Senha', valor: '', marcador: '', bruto: '' }),
   codigo: () => ({ tipo: 'codigo', linguagem: '', codigo: '', bruto: '' }),
 }
-const NOMES: Record<Bloco['tipo'], string> = { texto: 'Texto', campos: 'Campos', senha: 'Senha', codigo: 'Código' }
+const NOMES: Record<Bloco['tipo'], string> = { texto: 'Texto', campos: 'Campos', senha: 'Senha', codigo: 'Código', imagem: 'Imagem' }
+const ESCRITOS = Object.keys(VAZIOS) as TipoEscrito[]
 
 /** Rascunho de partida, de um texto já salvo ou em branco. */
 export function rascunhoDe(titulo: string, conteudo: string, base: number): Rascunho {
@@ -91,11 +96,23 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
   const [menu, setMenu] = useState<number>()
   const [focar, setFocar] = useState<number>()
   const form = useRef<HTMLFormElement>(null)
+  const arquivos = useRef<HTMLInputElement>(null)
+  const [recusa, setRecusa] = useState(false)
+  const [, redesenhar] = useState(0)
+  // O envio termina fora deste componente e grava no rascunho guardado.
+  useEffect(() => assinarEnvios(() => {
+    const novo = rascunhos.get(chave)
+    if (novo) setR(novo)
+    redesenhar((n) => n + 1)
+  }), [chave])
 
   const conteudo = markdown ?? serializar(r.blocos)
   const achado = acharCanal(categorias, canalId)
   const semPerguntar = achado?.grupo.espaco === 'ia' && ad
-  const soTexto = markdown ?? r.blocos.filter((b) => b.tipo === 'texto' || b.tipo === 'campos').map((b) => b.bruto).join('\n')
+  const soTexto = markdown ?? r.blocos.filter((b) => b.tipo !== 'codigo' && b.tipo !== 'senha').map((b) => b.bruto).join('\n')
+  const pendentes = r.blocos.filter(semEnvio)
+  const paradas = pendentes.filter((b) => imagens.ver(b.k)?.falha).length
+  const espera = faltam(pendentes.length - paradas, paradas)
   const temSenhaNova = r.blocos.some((b) => b.tipo === 'senha' && b.valor) || !!vaoParaOCofre(soTexto)?.length
   const pedeGrupo = (temSenhaNova && !semPerguntar) || falha?.corpo.campo === 'grupo_segredo'
   const linhas = conteudo.split('\n')
@@ -122,7 +139,7 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
     blocos(lista)
     setFocar(chaveados[0].k)
   }
-  function tipar(i: number, tipo: Bloco['tipo']) {
+  function tipar(i: number, tipo: TipoEscrito) {
     const b = comChave(VAZIOS[tipo]())
     trocar(i, b)
     setMenu(undefined)
@@ -135,13 +152,40 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
     ;[lista[i], lista[j]] = [lista[j], lista[i]]
     blocos(lista)
   }
+  /** Um bloco por imagem, depois do bloco `k` (ou no fim); bloco de Texto vazio dá o lugar. */
+  function acrescentarImagens(lista: File[], k?: number) {
+    const boas = lista.filter(aceita)
+    setRecusa(boas.length < lista.length)
+    if (!boas.length) return
+    const novos = boas.map(() => comChave({ tipo: 'imagem', id: '', alt: '', bruto: '' }))
+    const todos = [...r.blocos]
+    const onde = todos.findIndex((b) => b.k === k)
+    const alvo = todos[onde]
+    const vazio = alvo?.tipo === 'texto' && !alvo.texto
+    todos.splice(onde < 0 ? todos.length : vazio ? onde : onde + 1, vazio ? 1 : 0, ...novos)
+    setMarkdown(undefined)
+    blocos(todos)
+    setFocar(novos[0].k)
+    novos.forEach((b, n) =>
+      imagens.enviar(b.k, boas[n], (id) => {
+        // O rascunho de agora, não o de quando o envio começou: a descrição já pode ter sido escrita.
+        const atual = rascunhos.get(chave)
+        if (atual) rascunhos.set(chave, { ...atual, blocos: atual.blocos.map((x) => (x.k === b.k && x.tipo === 'imagem' ? { ...mudar(x, { id }), k: x.k } : x)) })
+      }),
+    )
+  }
+  const blocoDe = (alvo: EventTarget) => {
+    const k = (alvo as HTMLElement).closest<HTMLElement>('[data-bloco]')?.dataset.bloco
+    return k ? Number(k) : undefined
+  }
   function remover(i: number) {
+    imagens.cancelar(r.blocos[i].k)
     setRemovido({ b: r.blocos[i], i })
     blocos(r.blocos.filter((_, j) => j !== i))
   }
 
   async function salvar() {
-    if (emEnvio.has(chave)) return
+    if (emEnvio.has(chave) || pendentes.length) return
     if (claras.length) return setAvisar(true)
     const foco = document.activeElement as HTMLElement | null
     enviou.current = true
@@ -176,6 +220,20 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
       onSubmit={(e) => {
         e.preventDefault()
         void salvar()
+      }}
+      onPaste={(e) => {
+        const colados = [...e.clipboardData.files]
+        // Planilha e editor de texto põem texto e imagem juntos: vale o texto.
+        if (enviando || !colados.length || e.clipboardData.getData('text/plain')) return
+        e.preventDefault()
+        acrescentarImagens(colados, blocoDe(e.target))
+      }}
+      onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        // Sem isto o navegador abre o arquivo e sai da página.
+        e.preventDefault()
+        if (!enviando) acrescentarImagens([...e.dataTransfer.files], blocoDe(e.target))
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
@@ -271,6 +329,7 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
               trocar={(novo) => trocar(i, novo)}
               depois={(tipo) => inserir(i + 1, VAZIOS[tipo]())}
               abrirMenu={() => setMenu(b.k)}
+              focar={() => setFocar(b.k)}
               colar={(colados) => {
                 const lista = [...r.blocos]
                 const vazio = b.tipo === 'texto' && !b.texto
@@ -281,7 +340,7 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
             />
             {menu === b.k && (
               <div className="acoes" role="group" aria-label="Tipo do bloco">
-                {(Object.keys(NOMES) as Bloco['tipo'][]).map((t, j) => (
+                {ESCRITOS.map((t, j) => (
                   <button key={t} type="button" autoFocus={j === 0} onClick={() => tipar(i, t)}>{NOMES[t]}</button>
                 ))}
               </div>
@@ -309,13 +368,29 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
 
       <div className="acoes">
         {markdown === undefined &&
-          (Object.keys(NOMES) as Bloco['tipo'][]).map((t) => (
+          ESCRITOS.map((t) => (
             <button key={t} type="button" onClick={() => inserir(r.blocos.length, VAZIOS[t]())}>+ {NOMES[t]}</button>
           ))}
-        <button type="button" className="ligacao" onClick={() => setMarkdown(markdown === undefined ? serializar(r.blocos) : undefined)}>
+        {markdown === undefined && <button type="button" onClick={() => arquivos.current!.click()}>+ Imagem</button>}
+        <input
+          ref={arquivos}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          hidden
+          onChange={(e) => {
+            acrescentarImagens([...e.target.files!])
+            e.target.value = ''
+          }}
+        />
+        {/* Em Markdown a imagem a caminho não tem como ser escrita. */}
+        <button type="button" className="ligacao" disabled={pendentes.length > 0} onClick={() => setMarkdown(markdown === undefined ? serializar(r.blocos) : undefined)}>
           {markdown === undefined ? 'Editar em Markdown' : 'Voltar aos blocos'}
         </button>
       </div>
+
+      <p className="discreto">Confira se não há senha na imagem. O Lastro não lê o que está escrito nela.</p>
+      {recusa && <Aviso erro>{RECUSA}</Aviso>}
 
       {id !== undefined && (
         <>
@@ -331,6 +406,7 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
             Parece senha em claro: <code>{linhas[n].split(':')[0]}: ••••</code>{' '}
             <button
               type="button"
+              disabled={pendentes.length > 0}
               onClick={() => {
                 const novo = esconder(conteudo, n)
                 if (markdown !== undefined) setMarkdown(novo)
@@ -350,12 +426,13 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
       )}
       </fieldset>
       <div className="acoes envio">
-        <Envio className="principal" ocupado={enviando} fazendo={id ? 'Salvando…' : 'Publicando…'} disabled={!!conflito}>{id ? 'Salvar' : 'Publicar'}</Envio>
+        <Envio className="principal" ocupado={enviando} fazendo={id ? 'Salvando…' : 'Publicando…'} disabled={!!conflito || pendentes.length > 0}>{id ? 'Salvar' : 'Publicar'}</Envio>
         <button
           type="button"
           disabled={enviando}
           onClick={() => {
             if (sujo(r) && !confirm('Descartar o que não foi salvo?')) return
+            pendentes.forEach((b) => imagens.cancelar(b.k))
             rascunhos.delete(chave)
             setFalha(undefined)
             fechar(true)
@@ -364,24 +441,56 @@ export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
           Cancelar
         </button>
         <span className="discreto">Ctrl+Enter {id ? 'salva' : 'publica'}</span>
+        {/* Sempre na tela: é o que anuncia o andamento ao leitor de tela. */}
+        <span role="status">{espera}</span>
       </div>
     </form>
   )
 }
 
-function Campos({ b, n, trocar, depois, abrirMenu, colar }: {
+function Campos({ b, n, trocar, depois, abrirMenu, colar, focar }: {
   b: BlocoEd
   n: number
   trocar: (b: BlocoEd) => void
-  depois: (tipo: Bloco['tipo']) => void
+  depois: (tipo: TipoEscrito) => void
   abrirMenu: () => void
   colar: (b: Bloco[]) => void
+  focar: () => void
 }) {
   const enter = (e: React.KeyboardEvent, fazer: () => void) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       fazer()
     }
+  }
+  if (b.tipo === 'imagem') {
+    const envio = b.id ? undefined : imagens.ver(b.k)
+    return (
+      <>
+        {b.id ? (
+          <Anexo id={b.id} alt={b.alt} />
+        ) : envio && !envio.falha ? (
+          <div className="andamento">
+            <progress aria-label={`Enviando a imagem do bloco ${n}`} />
+            <span className="discreto">Enviando…</span>
+            <button type="button" aria-label={`Cancelar o envio do bloco ${n}`} onClick={() => { imagens.cancelar(b.k); focar() }}>Cancelar</button>
+          </div>
+        ) : (
+          <Aviso erro>
+            {envio?.falha ?? 'O envio se perdeu: remova o bloco.'}{' '}
+            {envio && <button type="button" aria-label={`Tentar de novo o envio do bloco ${n}`} onClick={() => { imagens.repetir(b.k); focar() }}>Tentar de novo</button>}
+          </Aviso>
+        )}
+        <input
+          aria-label={`Descrição da imagem do bloco ${n}`}
+          aria-describedby={b.alt ? undefined : `sem-descricao-${b.k}`}
+          placeholder="Descrição: o que a imagem mostra"
+          value={b.alt}
+          onChange={(e) => trocar({ ...mudar(b, { alt: e.target.value }), k: b.k })}
+        />
+        {!b.alt && <p id={`sem-descricao-${b.k}`} className="nota-campo">Sem descrição: leitor de tela, busca e IA não saberão o que a imagem mostra.</p>}
+      </>
+    )
   }
   if (b.tipo === 'texto')
     return (

@@ -34,6 +34,7 @@ function Guardada({ marcador }: { marcador: string }) {
 
 function Um({ b }: { b: Bloco }) {
   if (b.tipo === 'texto') return <Markdown texto={b.texto} />
+  if (b.tipo === 'imagem') return <Markdown texto={b.bruto} />
   if (b.tipo === 'codigo')
     return (
       <figure className="codigo">
