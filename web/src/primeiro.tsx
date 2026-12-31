@@ -1,5 +1,6 @@
 import { useContext, useState } from 'react'
 import { api, type Eu } from './api'
+import { Entrada } from './calado'
 import { Aviso, Link, quando, useDados } from './comum'
 import { App } from './contexto'
 import { FormSenha } from './senha'
@@ -7,14 +8,14 @@ import { FormSenha } from './senha'
 /** Primeira entrada com a senha recebida: nada mais abre até escolher outra. */
 export function PrimeiraSenha({ eu, feito, sair }: { eu: Eu; feito: () => void; sair: () => void }) {
   return (
-    <main className="entrar">
+    <Entrada>
       <div>
         <h1>Escolha sua senha</h1>
         {eu.senha_refeita_por && <Aviso>Sua senha foi refeita por {eu.senha_refeita_por}. Se você não pediu, avise um Administrador.</Aviso>}
         <p>Olá, {eu.nome}. A senha que você recebeu só serve para escolher outra, que só você saiba.</p>
         <FormSenha rotulo="Senha recebida" feito={feito} cancelar={sair} />
       </div>
-    </main>
+    </Entrada>
   )
 }
 

@@ -1,7 +1,8 @@
 import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, type Documento, ErroApi, explicar, type Revisao, type Salvo } from './api'
+import { api, type Canal, type Documento, ErroApi, explicar, type Revisao, type Salvo } from './api'
 import { ESPACOS, visiveis } from './arvore'
 import { idsDeSecao } from './blocos'
+import { Calado } from './calado'
 import { acharCanal, enderecoDo } from './canais'
 import { AvisoDeSenha, TIPOS } from './canal'
 import { Aviso, Contagem, Conferir, dia, Dialogo, Envio, Etiqueta, Falha, Link, nome, quando, Relativo, Situacao, useDados } from './comum'
@@ -17,10 +18,12 @@ import { rascunhos, sujo } from './rascunhos'
 import { guardar, ir } from './rota'
 import { Divisor, gravar, Janela, ler, Tela, useGuardado } from './tela'
 
+const CABE_PAINEL = matchMedia('(min-width: 768px)')
+
 export type Modo = 'ler' | 'editar' | 'historico' | 'diff'
 
 /** Uma página: cabeçalho, corpo (leitura, edição, histórico ou comparação), contexto e painel. */
-export function Pagina({ id, modo, de, ate, resposta, salvo }: {
+export function Pagina({ id, modo, de, ate, resposta, salvo, aoAbrir }: {
   id: string
   modo: Modo
   de: number
@@ -28,6 +31,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
   /** O que o servidor disse do último salvamento, para o aviso de senha. */
   resposta?: Salvo
   salvo: (r: Salvo) => void
+  aoAbrir: (p: { id: string; canal: number }) => void
 }) {
   const { categorias, versao, atualizar, eu } = useContext(App)
   const { alternarCtx } = useContext(Janela)
@@ -43,6 +47,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
     const chave = `abertas.${eu.login}`
     gravar(chave, [d.id, ...ler<number[]>(chave, []).filter((n) => n !== d.id)].slice(0, 8))
   }, [d?.id, d?.titulo])
+  useEffect(() => void (d && aoAbrir({ id, canal: d.canal_id })), [id, d?.canal_id])
 
   useEffect(() => {
     if (modo !== 'editar') return
@@ -70,6 +75,8 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
   const estado = d.arquivado_em ? 'Arquivado' : naoRevisado ? 'Não revisado' : 'Vigente'
   const noPainel = Math.min(versaoNoPainel ?? d.numero, d.numero)
   const comparar = (n: number) => {
+    // No celular não cabem os dois: a comparação abre na tela dela.
+    if (!CABE_PAINEL.matches) return ir(`${caminhoBase}/diff?de=${n - 1}&ate=${n}`)
     setVersaoNoPainel(n)
     setAberto(true)
   }
@@ -123,7 +130,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
               <Icone n="historico" /> Histórico
             </button>
             {modo === 'ler' && (
-              <button type="button" className="plano" aria-keyshortcuts="d" title="Comparar com a anterior (D)" aria-label="Comparar com a anterior" aria-expanded={aberto} onClick={() => (aberto ? setAberto(false) : comparar(d.numero))}>
+              <button type="button" className="plano" aria-keyshortcuts="d" title="Comparar com a anterior (D)" aria-label="Comparar com a anterior" aria-expanded={CABE_PAINEL.matches ? aberto : undefined} onClick={() => (aberto && CABE_PAINEL.matches ? setAberto(false) : comparar(d.numero))}>
                 <Icone n="comparar" /> Comparar
               </button>
             )}
@@ -139,6 +146,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
         <div className="miolo">
           {erro && <Situacao dados={d} erro={erro} repetir={recarregar} />}
           {resposta && <AvisoDeSenha r={resposta} />}
+          {modo === 'ler' && espaco === 'ia' && naoRevisado && !d.arquivado_em && <Revisar d={d} />}
           {d.arquivado_em && <Desarquivar id={d.id} titulo={d.titulo} />}
           {modo === 'editar' ? (
             <Edicao
@@ -165,6 +173,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo }: {
         {modo === 'ler' && <Indice texto={d.conteudo} />}
         <section>
           <h2>Versão</h2>
+          <div className="calado-atual"><Calado texto={String(d.numero)} /></div>
           <dl className="versao">
             <dt>Número</dt>
             <dd className="mono">r{d.numero}</dd>
@@ -413,18 +422,34 @@ function Desarquivar({ id, titulo }: { id: number; titulo: string }) {
   )
 }
 
-function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void }) {
+/** Mover da IA para Humanos é o que registra a revisão. Só para quem escreve nas duas pontas. */
+function Revisar({ d }: { d: Documento }) {
+  const { categorias } = useContext(App)
+  const [aberto, setAberto] = useState(false)
+  const pode = (acharCanal(categorias, d.canal_id)?.canal.nivel ?? 0) >= 2 && visiveis(categorias, 'humano').some((g) => g.canais.some(recebe))
+  return (
+    <div className="aviso revisar">
+      <span>Escrito por IA. Confira antes de usar.</span>
+      {pode && <button type="button" onClick={() => setAberto(true)}>Revisar e mover para Humanos</button>}
+      {aberto && <Mover id={d.id} de={d.canal_id} revisar fechar={() => setAberto(false)} />}
+    </div>
+  )
+}
+
+const recebe = (c: Canal) => c.nivel >= 2 && !c.arquivado_em
+
+function Mover({ id, de, revisar, fechar }: { id: number; de: number; revisar?: boolean; fechar: () => void }) {
   const { categorias, atualizar } = useContext(App)
   const [para, setPara] = useState<number>()
   const origem = acharCanal(categorias, de)?.grupo.espaco
   const destino = acharCanal(categorias, para)?.grupo.espaco
   const { gravar, ocupado, dialogos } = useGravar(
-    origem === 'ia' && destino === 'humano'
+    revisar || (origem === 'ia' && destino === 'humano')
       ? 'Vai com todo o histórico, inclusive revisões antigas, e você fica registrado como quem revisou.'
       : 'Vai com todo o histórico, inclusive revisões antigas. As senhas continuam só para quem já podia vê-las.',
   )
   return (
-    <Dialogo titulo="Mover informação" fechar={fechar}>
+    <Dialogo titulo={revisar ? 'Revisar e mover para Humanos' : 'Mover informação'} fechar={fechar}>
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -437,9 +462,10 @@ function Mover({ id, de, fechar }: { id: number; de: number; fechar: () => void 
       >
         <label htmlFor="destino">Canal de destino</label>
         <select id="destino" name="canal" required onChange={(e) => setPara(Number(e.target.value))}>
-          {(['humano', 'ia'] as const).flatMap((e) => visiveis(categorias, e)).map((g) => (
+          {revisar && <option value="">Escolha…</option>}
+          {(revisar ? (['humano'] as const) : (['humano', 'ia'] as const)).flatMap((e) => visiveis(categorias, e)).map((g) => (
             <optgroup key={g.id} label={g.espaco === 'ia' ? `IA · ${g.nome}` : g.nome}>
-              {g.canais.filter((c) => c.id !== de && !c.arquivado_em).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+              {g.canais.filter((c) => c.id !== de && (revisar ? recebe(c) : !c.arquivado_em)).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </optgroup>
           ))}
         </select>
@@ -479,24 +505,25 @@ function Historico({ id }: { id: string }) {
     <>
       <h2>Histórico</h2>
       <div className="rolagem">
-        <table className="tabela">
-          <thead>
-            <tr><th>De</th><th>Até</th><th>Revisão</th><th>Mudança</th><th><span className="so-leitor">Ações</span></th></tr>
+        {/* Os papéis explícitos mantêm a tabela para o leitor de tela quando o CSS a empilha. */}
+        <table role="table" className="tabela empilha historico">
+          <thead role="rowgroup">
+            <tr role="row"><th role="columnheader">De</th><th role="columnheader">Até</th><th role="columnheader">Revisão</th><th role="columnheader">Mudança</th><th role="columnheader"><span className="so-leitor">Ações</span></th></tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {dados.itens.map((r) => (
-              <tr key={r.numero}>
-                <td><input type="radio" name="de" aria-label={`comparar de r${r.numero}`} checked={de === r.numero} onChange={() => setEscolha({ de: r.numero, ate })} /></td>
-                <td><input type="radio" name="ate" aria-label={`comparar até r${r.numero}`} checked={ate === r.numero} onChange={() => setEscolha({ de, ate: r.numero })} /></td>
-                <td>
+              <tr role="row" key={r.numero}>
+                <td role="cell"><input type="radio" name="de" aria-label={`comparar de r${r.numero}`} checked={de === r.numero} onChange={() => setEscolha({ de: r.numero, ate })} /></td>
+                <td role="cell"><input type="radio" name="ate" aria-label={`comparar até r${r.numero}`} checked={ate === r.numero} onChange={() => setEscolha({ de, ate: r.numero })} /></td>
+                <td role="cell">
                   <Etiqueta numero={r.numero} autor={r.autor} em={r.criada_em} />
                   <div className="discreto">{dia(r.criada_em)}</div>
                 </td>
-                <td>
+                <td role="cell">
                   <Contagem mais={r.linhas_mais} menos={r.linhas_menos} />
                   <div>{r.restaurada_de ? `restaurou r${r.restaurada_de}. ` : ''}{r.resumo}</div>
                 </td>
-                <td>
+                <td role="cell">
                   {r !== atual && !r.expurgada && (
                     <button type="button" aria-label={`Restaurar r${r.numero}`} onClick={() => setRestaurar(r.numero)}>Restaurar</button>
                   )}
@@ -507,9 +534,10 @@ function Historico({ id }: { id: string }) {
         </table>
       </div>
       <div className="acoes">
-        <button type="button" className="principal" onClick={() => ir(`/documentos/${id}/diff?de=${de}&ate=${ate}`)}>
+        <button type="button" className="principal" disabled={de === ate} aria-describedby={de === ate ? 'iguais' : undefined} onClick={() => ir(`/documentos/${id}/diff?de=${de}&ate=${ate}`)}>
           Comparar r{de} com r{ate}
         </button>
+        {de === ate && <span id="iguais" className="discreto">{dados.itens.length < 2 ? 'Só há uma versão.' : 'Escolha duas versões diferentes.'}</span>}
       </div>
       {restaurar !== undefined && (
         <Restaurar

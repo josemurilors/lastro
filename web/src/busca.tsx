@@ -42,6 +42,11 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
   }, [termo, versao])
 
   const casa = (s: string) => s.toLowerCase().includes(termo.toLowerCase())
+  /** Nome igual, que começa, que contém; por último, o que só casou no texto ou no grupo. */
+  const posto = (s: string) => {
+    const [n, t] = [s.toLowerCase(), termo.toLowerCase()]
+    return n === t ? 0 : n.startsWith(t) ? 1 : n.includes(t) ? 2 : 3
+  }
   const lugar = (id: number) => {
     const a = acharCanal(categorias, id)
     return a ? `${ESPACOS[a.grupo.espaco]} › ${a.grupo.nome} › ${a.canal.nome}` : ''
@@ -49,10 +54,9 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
   const canais: Achado[] = categorias
     .flatMap((g) => g.canais.filter((c) => !c.arquivado_em).map((c) => ({ g, c })))
     .filter(({ g, c }) => casa(`${c.nome} ${g.nome}`))
-    // Nome que começa pelo termo vem antes.
-    .sort((a, b) => Number(b.c.nome.toLowerCase().startsWith(termo.toLowerCase())) - Number(a.c.nome.toLowerCase().startsWith(termo.toLowerCase())))
+    .sort((a, b) => posto(a.c.nome) - posto(b.c.nome))
     .slice(0, 6)
-    .map(({ g, c }) => ({ chave: `c${c.id}`, icone: g.espaco, nome: c.nome, caminho: `Canal · ${ESPACOS[g.espaco]} › ${g.nome}`, para: enderecoDo(c) }))
+    .map(({ g, c }) => ({ chave: `c${c.id}`, icone: 'canal', nome: c.nome, caminho: `Canal · ${ESPACOS[g.espaco]} › ${g.nome}`, para: enderecoDo(c) }))
   const buscando = !!termo && paginas.termo !== termo
   const doTexto: Achado[] = !termo || buscando
     ? []
@@ -64,7 +68,7 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
         para: `/documentos/${d.id}`,
       }))
   const daqui: Achado[] = acoes.filter((a) => casa(a.nome)).map((a) => ({ chave: a.nome, icone: a.icone, nome: a.nome, caminho: 'Ação', fazer: a.fazer }))
-  const achados = termo ? [...canais, ...doTexto, ...daqui] : [...daqui, ...canais]
+  const achados = termo ? [...[...canais, ...doTexto].sort((a, b) => posto(a.nome) - posto(b.nome)), ...daqui] : [...daqui, ...canais]
   const escolhido = Math.min(sel, Math.max(achados.length - 1, 0))
 
   function abrir(a: Achado | undefined, outraAba = false) {

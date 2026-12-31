@@ -80,10 +80,10 @@ export function CriarConta({ codigo, entrou }: { codigo: boolean; entrou: (eu: E
         Criar sua conta
       </h1>
       <p>É a primeira conta do Lastro e pode tudo: criar pessoas, grupos e canais.</p>
-      <Campo campos={campos} rotulo="Nome" id="pa-nome" name="nome" autoComplete="name" autoFocus />
-      <Campo campos={campos} rotulo="Usuário" id="pa-login" name="login" autoComplete="username" autoCapitalize="none" dica="É com ele que você entra." />
-      <Campo campos={campos} rotulo="Senha" id="pa-senha" name="senha" type="password" autoComplete="new-password" dica="Mínimo de 12 caracteres" />
-      {codigo && <Campo campos={campos} rotulo="Código de instalação" id="pa-codigo" name="codigo" autoComplete="off" dica="Está em: docker compose logs api" />}
+      <Campo campos={campos} required rotulo="Nome" id="pa-nome" name="nome" autoComplete="name" autoFocus />
+      <Campo campos={campos} required rotulo="Usuário" id="pa-login" name="login" autoComplete="username" autoCapitalize="none" dica="É com ele que você entra." />
+      <Campo campos={campos} required rotulo="Senha" id="pa-senha" name="senha" type="password" autoComplete="new-password" dica="Mínimo de 12 caracteres" />
+      {codigo && <Campo campos={campos} required rotulo="Código de instalação" id="pa-codigo" name="codigo" autoComplete="off" dica="Está em: docker compose logs api" />}
       {!!falha && <Falha erro={falha} />}
       <div className="acoes">
         <Envio className="principal" ocupado={enviando} fazendo="Criando…">Criar conta e entrar</Envio>

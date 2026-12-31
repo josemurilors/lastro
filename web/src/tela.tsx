@@ -1,5 +1,6 @@
 /** Peças que toda tela usa: a coluna de leitura, o cabeçalho, o divisor e o que fica neste navegador. */
 import { createContext, type ReactNode, useContext, useState } from 'react'
+import { Calado } from './calado'
 import { Icone } from './icones'
 import { AvisosDaConta } from './primeiro'
 
@@ -37,6 +38,7 @@ export function Tela({ ramo, children }: { ramo?: 'humano' | 'ia'; children: Rea
         <button type="button" className="plano" aria-keyshortcuts="[" onClick={alternarNav}>
           <Icone n="menu" /> Menu
         </button>
+        <Calado texto="LASTRO" />
         <button type="button" className="plano" onClick={buscar}>
           <Icone n="buscar" /> Buscar
         </button>

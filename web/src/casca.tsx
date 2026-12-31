@@ -5,6 +5,7 @@ import { Administrar, type Alvo } from './admin'
 import type { Salvo } from './api'
 import { Arvore, ESPACOS, Organizar, visiveis } from './arvore'
 import { Busca, type Acao } from './busca'
+import { Calado } from './calado'
 import { acharCanal, enderecoDo } from './canais'
 import { Canal } from './canal'
 import { Configuracoes } from './configuracoes'
@@ -40,6 +41,10 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
   const [administrar, setAdministrar] = useState<Alvo>()
   const [acesso, setAcesso] = useState<Lugar>()
   const [resposta, setResposta] = useState<{ caminho: string; r: Salvo }>()
+  /** Só no celular; em tela maior o CSS mostra tudo. */
+  const [sistema, setSistema] = useState(false)
+  /** Canal da página aberta, para a árvore dizer onde ela está. */
+  const [pagina, setPagina] = useState<{ id: string; canal: number }>()
   const [tema, setTema] = useState<Tema>(temaEscolhido)
 
   const [primeiro, id, acao] = partes
@@ -158,6 +163,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
         ate={Number(busca.get('ate')) || 0}
         resposta={resposta?.caminho === documento ? resposta.r : undefined}
         salvo={salvo(documento)}
+        aoAbrir={setPagina}
       />
     )
   } else if (primeiro === 'segredos') tela = outra(<Segredos />)
@@ -188,6 +194,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
     <Janela value={janela}>
       <div className="casca" data-nav={nav} data-ctx={documento ? ctx : undefined} style={{ '--larg-nav': `${largura}px` } as React.CSSProperties}>
         <nav className="nav" aria-label="Canais e seções">
+          <div className="nav-marca"><Calado texto="LASTRO" /></div>
           <div className="nav-topo">
             <button type="button" className="buscar" aria-keyshortcuts="Control+K" aria-label="Buscar" onClick={() => setAberto('busca')}>
               <Icone n="buscar" /> Buscar <span className="tecla" aria-hidden="true">Ctrl K</span>
@@ -200,19 +207,24 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
             </button>
           </div>
           <div className="nav-corpo">
-            <Arvore canalAtual={doEndereco} />
+            <Arvore canalAtual={doEndereco ?? (pagina?.id === documento ? pagina?.canal : undefined)} />
           </div>
           <div className="nav-pe">
             {pe('/', 'inicio', 'Início')}
             {pe('/segredos', 'segredos', 'Segredos')}
-            {pe('/pessoas', 'pessoas', 'Pessoas e acesso')}
-            {eu.poderes.includes('auditoria') && pe('/registros', 'registros', 'Registros')}
-            {pe('/configuracoes', 'chave', 'Configurações')}
-            {podeOrganizar && (
-              <button type="button" onClick={() => setAberto('organizar')}>
-                <Icone n="editar" /> Organizar
-              </button>
-            )}
+            <button type="button" className="so-celular" aria-expanded={sistema} aria-controls="nav-sistema" onClick={() => setSistema(!sistema)}>
+              <span className="seta"><Icone n="seta" /></span> Sistema
+            </button>
+            <div id="nav-sistema" className="nav-sistema" data-aberto={sistema}>
+              {pe('/pessoas', 'pessoas', 'Pessoas e acesso')}
+              {eu.poderes.includes('auditoria') && pe('/registros', 'registros', 'Registros')}
+              {pe('/configuracoes', 'chave', 'Configurações')}
+              {podeOrganizar && (
+                <button type="button" onClick={() => setAberto('organizar')}>
+                  <Icone n="editar" /> Organizar
+                </button>
+              )}
+            </div>
             <div className="conta">
               <span>
                 {eu.login}
