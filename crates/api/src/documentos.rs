@@ -729,8 +729,10 @@ pub struct Filtro {
     q: Option<String>,
     tipo: Option<String>,
     canal: Option<i64>,
+    catalogo: Option<bool>,
 }
 
+/// Lista até 200 resultados ou o catálogo completo de páginas visíveis sem filtros.
 pub async fn listar(
     State(estado): State<Arc<Estado>>,
     eu: Autenticado,
@@ -738,6 +740,7 @@ pub async fn listar(
 ) -> Resposta {
     let visao = Visao::de(&estado, &eu.sessao).await?;
     let q = f.q.filter(|q| !q.trim().is_empty());
+    let completo = f.catalogo == Some(true) && q.is_none() && f.tipo.is_none() && f.canal.is_none();
     let itens: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(item), '[]') FROM (
            SELECT jsonb_build_object(
@@ -753,12 +756,13 @@ pub async fn listar(
              AND ($1::text IS NULL OR d.busca @@ websearch_to_tsquery('pt_sem_acento', $1))
              AND ($2::text IS NULL OR d.tipo = $2)
            ORDER BY ts_rank(d.busca, websearch_to_tsquery('pt_sem_acento', coalesce($1, ''))) DESC, r.criada_em DESC
-           LIMIT 200) t",
+           LIMIT $5) t",
     )
     .bind(q)
     .bind(f.tipo)
     .bind(&visao.canais)
     .bind(f.canal)
+    .bind((!completo).then_some(200_i64))
     .fetch_one(&estado.cfg.pool)
     .await?;
     Ok(Json(json!({ "itens": itens })))

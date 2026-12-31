@@ -113,18 +113,6 @@ export function esconder(md: string, n: number): string {
     .join('\n')
 }
 
-/** Separa o que foi escrito na caixa: a primeira linha vira o título. */
-export function tituloDe(escrito: string): { titulo: string; conteudo: string } {
-  const texto = escrito.trim()
-  const [primeira, ...resto] = texto.split('\n')
-  const limpa = primeira.replace(/^#+\s*/, '').trim()
-  // Linha que é uma ficha ou leva senha fica inteira no conteúdo.
-  if (limpa.length <= 100 && !limpa.includes('||') && !CAMPO.test(limpa))
-    return { titulo: limpa, conteudo: resto.join('\n').replace(/^\n+/, '') }
-  const titulo = limpa.split('||')[0].replace(/[:\s-]+$/, '').slice(0, 100)
-  return { titulo: CAMPO.exec(titulo)?.[1] ?? (titulo || 'Informação'), conteudo: texto }
-}
-
 /** Texto colado que já é uma ficha: duas ou mais linhas `Campo: valor`. */
 export function pareceFicha(texto: string): boolean {
   return texto.split('\n').filter((l) => CAMPO.test(l) || SENHA.test(l)).length >= 2
@@ -180,6 +168,16 @@ export function vaoParaOCofre(md: string): { nome: string; valor: string }[] | n
   return achados
 }
 
-/** O que fica na caixa depois de um envio: sai só o começo que foi enviado; se a pessoa mexeu nele, fica tudo. */
-export const depoisDoEnvio = (atual: string, enviado: string) =>
-  atual.startsWith(enviado) ? atual.slice(enviado.length).replace(/^\n+/, '') : atual
+/** Gera âncoras na ordem de leitura, inclusive entre blocos Markdown distintos. */
+export function idsDeSecao(titulos: string[]) {
+  const proximos = new Map<string, number>()
+  return titulos.map((titulo) => {
+    const base = titulo.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'secao'
+    let id = base
+    let n = proximos.get(base) ?? 2
+    while (proximos.has(id)) id = `${base}-${n++}`
+    proximos.set(id, 2)
+    proximos.set(base, n)
+    return id
+  })
+}

@@ -25,6 +25,20 @@ export const hora = (q: string) => new Date(q).toLocaleTimeString('pt-BR', { hou
 export const dia = (q: string) => new Date(q).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })
 export const quando = (q: string) => new Date(q).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 
+const RELATIVO = new Intl.RelativeTimeFormat('pt-BR', { numeric: 'auto' })
+const UNIDADES = [['year', 31536e6], ['month', 2592e6], ['week', 6048e5], ['day', 864e5], ['hour', 36e5], ['minute', 6e4]] as const
+
+/** "há 2 dias", com a data exata ao focar, ao passar o mouse e na impressão. */
+export function Relativo({ em }: { em: string }) {
+  const passou = Date.now() - new Date(em).getTime()
+  const [unidade, ms] = UNIDADES.find(([, ms]) => passou >= ms) ?? UNIDADES[5]
+  return (
+    <time className="com-dica" tabIndex={0} dateTime={em} title={quando(em)}>
+      {passou < 6e4 ? 'agora' : RELATIVO.format(-Math.floor(passou / ms), unidade)}
+    </time>
+  )
+}
+
 /** A assinatura do produto: `r14 · mferreira · 14:32`. */
 export function Etiqueta({ numero, autor, em }: { numero?: number; autor: Autor; em: string }) {
   return (
@@ -106,7 +120,7 @@ export function Dialogo({ titulo, fechar, children }: { titulo: string; fechar: 
 /** Confere em outra aba se a gravação chegou, sem perder o texto desta. */
 export function Conferir() {
   return (
-    <a className="botao" href={location.pathname.replace(/\/editar$/, '')} target="_blank" rel="noopener">
+    <a className="botao" href={location.pathname === '/novo' ? '/' : location.pathname.replace(/\/editar$/, '')} target="_blank" rel="noopener">
       Conferir em outra aba
     </a>
   )

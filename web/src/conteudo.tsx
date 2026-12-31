@@ -36,10 +36,13 @@ function Um({ b }: { b: Bloco }) {
   if (b.tipo === 'texto') return <Markdown texto={b.texto} />
   if (b.tipo === 'codigo')
     return (
-      <div className="codigo">
+      <figure className="codigo">
+        <figcaption className="codigo-topo">
+          <span>{b.linguagem || 'texto'}</span>
+          <Copiar valor={b.codigo} rotulo="código" />
+        </figcaption>
         <pre tabIndex={0}><code>{b.codigo}</code></pre>
-        <Copiar valor={b.codigo} rotulo="código" />
-      </div>
+      </figure>
     )
   if (b.tipo === 'senha')
     return (
@@ -63,7 +66,7 @@ function Um({ b }: { b: Bloco }) {
   )
 }
 
-/** A informação em modo de leitura, bloco a bloco. */
+/** A página em modo de leitura, bloco a bloco. */
 export function Conteudo({ texto }: { texto: string }) {
   const blocos = useMemo(() => analisar(texto), [texto])
   return (
