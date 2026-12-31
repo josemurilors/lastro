@@ -1,6 +1,6 @@
 # Imagens nas páginas
 
-> **Especificação.** Só imagens nesta entrega. Outros arquivos (PDF, planilha) ficam para depois.
+> **Implementado**, na API e na tela. Falta reservar o espaço da imagem antes de ela carregar: a API não devolve largura e altura na leitura. Outros arquivos (PDF, planilha) esperam uma necessidade real.
 
 Colar um print no meio da explicação, sem sair do teclado e sem mandar a imagem para fora do Lastro.
 

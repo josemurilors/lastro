@@ -19,7 +19,7 @@
 | | |
 | --- | --- |
 | **Versão** | 0.1.0 |
-| **Estado** | API, telas, permissões, registros, tokens e cópia cifrada prontos; envio de imagem pela tela e memória para IAs ainda não |
+| **Estado** | API, telas, permissões, registros, tokens, imagens, memória para IAs e cópia cifrada prontos; importar livros, acesso a servidores e eliminação de dados só especificados |
 | **Contexto** | Documentação com histórico e cofre de senhas, em instalação própria |
 | **Alvo** | Computador pessoal ou servidor em rede local ou VPN |
 
@@ -46,7 +46,8 @@ Numa instalação que já existe (há `.env` ou `segredos/`), o script não muda
 Guardar documentação de um jeito que dê para saber quem mudou o quê, comparar e voltar atrás, sem que senhas acabem escritas no meio do texto.
 
 - Páginas organizadas em espaço, grupo e canal.
-- Editor em blocos (Texto, Campos, Senha, Código) guardado como Markdown.
+- Editor em blocos (Texto, Campos, Senha, Código, Imagem) guardado como Markdown.
+- [Memória para IAs](docs/memoria.md): buscar, abrir e guardar pela API ou pelo MCP local, com as fontes citadas.
 - Documentos com autoria, diff por linha e palavra, restauração e links `[[assim]]`.
 - Cofre de senhas no OpenBao; o banco guarda só rótulo e impressões.
 - Auditoria encadeada por hash, com a tela **Registros** para quem tem o poder `auditoria` ([detalhes](docs/registros.md)).
@@ -59,13 +60,14 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 
 **Não faz hoje:** chamada a modelos de IA fora do servidor (o único é o de [vetores](docs/memoria.md#vetores), local e opcional), sincronização entre instalações.
 
-**O que vem a seguir.** Nenhum item desta lista está completo:
+**O que vem a seguir.** Só o que ainda não está pronto:
 
 | Item | Especificação | Estado |
 | --- | --- | --- |
 | Exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado; hoje `infra/pacote.sh` exporta um grupo por vez |
-| Imagens nas páginas | [docs/anexos.md](docs/anexos.md) | parcial: a API recebe e a página mostra; falta o envio pelo editor |
-| Memória para IAs | [docs/memoria.md](docs/memoria.md) | leitura pela API pronta, com vetores locais opcionais; escrita planejada |
+| Importar livros | [docs/importar-livros.md](docs/importar-livros.md) | especificado: Markdown, EPUB e PDF com texto; OCR depois |
+| Eliminar dados pessoais | [docs/eliminacao.md](docs/eliminacao.md) | especificado, detalhes a aprovar |
+| Acesso a servidores por IA | [docs/acesso-a-servidores.md](docs/acesso-a-servidores.md) | especificado |
 
 ## 2. Entrada e perfis
 
@@ -155,7 +157,7 @@ curl -H "Authorization: Bearer $LASTRO_TOKEN" http://localhost/api/documentos
 
 - O token de uma pessoa nunca pode mais que ela. O de uma IA escreve só no espaço IA e só lê o espaço Humanos se essa chave estiver ligada.
 - Nenhum token mostra senha nem muda permissão.
-- Clientes de IA podem consultar a memória pelo [MCP local de leitura](docs/mcp.md).
+- Clientes de IA podem consultar a memória e guardar nela pelo [MCP local](docs/mcp.md).
 
 Rotas, escopos e limites: [docs/api.md](docs/api.md).
 
