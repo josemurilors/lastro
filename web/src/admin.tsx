@@ -1,12 +1,12 @@
-import { useContext } from 'react'
+import { useContext, useState } from 'react'
 import type { Canal, Categoria, Espaco } from './api'
 import { Campo, Dialogo, Envio, obrigatorio, type Regra, useCampos } from './comum'
 import type { Lugar } from './acesso'
-import { nomeDoGrupo, paiDe } from './canais'
+import { emArvore, nomeDoGrupo, paiDe } from './canais'
 import { App } from './contexto'
 import { useGravar } from './gravar'
 
-export type Alvo = { grupo?: Categoria; canal?: Canal; novo?: 'grupo' | 'canal'; espaco?: Espaco; pai?: Categoria; apagar?: boolean }
+export type Alvo = { grupo?: Categoria; canal?: Canal; novo?: 'grupo' | 'canal'; espaco?: Espaco; pai?: Categoria; apagar?: boolean; /** Canal novo em qualquer grupo; `grupo` é só a sugestão. */ escolher?: boolean }
 
 const REGRAS: Record<string, Regra> = {
   nome: obrigatorio('Dê um nome. Ex.: reforma', 100),
@@ -53,14 +53,20 @@ function Apagar({ grupo, fechar }: { grupo: Categoria; fechar: () => void }) {
 
 /** Criar, renomear, mover e arquivar grupo ou canal. Quem acessa tem diálogo próprio. */
 function Editar({ alvo, fechar, quemAcessa }: Props) {
-  const { categorias, atualizar } = useContext(App)
+  const { categorias, atualizar, eu } = useContext(App)
   const { gravar, ocupado, dialogos } = useGravar()
+  // Pelos botões da lateral, o lugar do grupo novo é escolhido aqui: um espaço ou, para subgrupo, o id do grupo.
+  const [onde, setOnde] = useState(eu.poderes.includes('canais') ? 'humano' : eu.poderes.includes('espaco_ia') ? 'ia' : '')
   const campos = useCampos(REGRAS)
   const eCanal = alvo.novo === 'canal' || !!alvo.canal
   const item = eCanal ? alvo.canal : alvo.grupo
-  const espaco = alvo.grupo?.espaco ?? alvo.espaco ?? 'humano'
+  const gerencia = emArvore(categorias.filter((g) => g.nivel >= 3 && !g.arquivada_em))
+  const raizes = gerencia.filter((g) => !g.pai_id)
+  const escolheOnde = alvo.novo === 'grupo' && !alvo.espaco
+  const dentro = escolheOnde ? raizes.find((g) => String(g.id) === (onde || String(raizes[0]?.id))) : alvo.pai
+  const espaco = alvo.grupo?.espaco ?? alvo.espaco ?? dentro?.espaco ?? (onde === 'ia' ? 'ia' : 'humano')
   const daIa = espaco === 'ia'
-  const pai = alvo.pai ?? (!eCanal && alvo.grupo ? paiDe(categorias, alvo.grupo) : undefined)
+  const pai = dentro ?? (!eCanal && alvo.grupo ? paiDe(categorias, alvo.grupo) : undefined)
   const titulo = `${item ? 'Editar' : 'Novo'} ${eCanal ? 'canal' : pai ? 'subgrupo' : 'grupo'}`
 
   function salvar(dados: FormData) {
@@ -88,15 +94,31 @@ function Editar({ alvo, fechar, quemAcessa }: Props) {
     <Dialogo titulo={titulo} fechar={fechar}>
       <form noValidate onSubmit={(e) => (e.preventDefault(), campos.conferir(e.currentTarget) && salvar(new FormData(e.currentTarget)))}>
         <Campo campos={campos} rotulo="Nome" id="a-nome" name="nome" defaultValue={item?.nome} maxLength={100} autoFocus autoComplete="off" />
+        {escolheOnde && (
+          <>
+            <label htmlFor="a-onde">Onde fica</label>
+            <select id="a-onde" value={onde || String(raizes[0]?.id)} onChange={(e) => setOnde(e.target.value)}>
+              {eu.poderes.includes('canais') && <option value="humano">Humanos</option>}
+              {eu.poderes.includes('espaco_ia') && <option value="ia">IA</option>}
+              {!!raizes.length && (
+                <optgroup label="Subgrupo de">
+                  {raizes.map((g) => <option key={g.id} value={g.id}>{g.espaco === 'ia' && 'IA · '}{g.nome}</option>)}
+                </optgroup>
+              )}
+            </select>
+          </>
+        )}
         {eCanal && (
           <>
             <label htmlFor="a-categoria">Grupo</label>
             <select id="a-categoria" name="categoria" defaultValue={alvo.grupo?.id}>
-              {categorias.filter((c) => c.espaco === espaco).map((c) => <option key={c.id} value={c.id}>{nomeDoGrupo(categorias, c)}</option>)}
+              {(alvo.grupo && !alvo.escolher ? categorias.filter((c) => c.espaco === espaco) : gerencia).map((c) => (
+                <option key={c.id} value={c.id}>{alvo.escolher && c.espaco === 'ia' && 'IA · '}{nomeDoGrupo(categorias, c)}</option>
+              ))}
             </select>
           </>
         )}
-        {daIa ? (
+        {alvo.escolher ? null : daIa ? (
           <p className="discreto">Espaço IA: entra quem pode ver o espaço IA.</p>
         ) : pai ? (
           <p className="discreto">Dentro do grupo {pai.nome}: quem acessa é o mesmo de lá.</p>

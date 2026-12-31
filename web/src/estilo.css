@@ -271,6 +271,9 @@ fieldset { border: 1px solid var(--linha); border-radius: var(--raio); margin: 8
 .nav-topo .buscar:hover { background: var(--p-n-800); color: var(--texto); }
 .tecla { font: 400 11px/16px var(--mono); color: var(--texto-3); border: 1px solid var(--linha); border-bottom-width: 2px; border-radius: var(--raio-2); padding: 0 4px; }
 .nav-topo .buscar .tecla { margin-left: auto; }
+.nav-criar { display: flex; gap: 4px; padding: 0 8px 8px; }
+.nav-criar button { flex: 1; border-color: var(--p-n-550); color: var(--texto-2); }
+.nav-criar button:hover { color: var(--texto); }
 .nav-corpo { flex: 1; min-height: 0; overflow: auto; scroll-padding-block: 12px; display: flex; flex-direction: column; }
 .nav-corpo > .arvore { flex: 1; display: flex; flex-direction: column; }
 .arvore, .arvore ul { list-style: none; margin: 0; padding: 0; }

@@ -1125,12 +1125,16 @@ async function espacos(p) {
   await visivel(p.getByRole('region', { name: 'IA: não revisadas' }).getByRole('link', { name: nota }))
   passo('espaço IA: sem "quem vê", marca, busca e Início dizem que é da IA')
 
-  await organizar(p, 'Novo subgrupo em Rascunhos')
+  // Os botões da lateral: subgrupo escolhido em "Onde fica" e canal com o grupo escolhido.
+  await botao(lateral(p), 'Novo grupo').click()
+  await dialogo.getByRole('combobox', { name: 'Onde fica' }).selectOption({ label: 'IA · Rascunhos' })
+  await capturar(p, 'novo-grupo-lateral')
   await campo(dialogo, 'Nome').fill('Antigos')
   await botao(dialogo, 'Salvar').click()
   await dialogo.waitFor({ state: 'detached' })
   await visivel(no(p, 'Antigos'))
-  await organizar(p, 'Novo canal em Antigos')
+  await botao(lateral(p), 'Novo canal').click()
+  await dialogo.getByRole('combobox', { name: 'Grupo' }).selectOption({ label: 'IA · Rascunhos › Antigos' })
   await campo(dialogo, 'Nome').fill('sobras')
   await botao(dialogo, 'Salvar').click()
   await irAoCanal(p, 'sobras')

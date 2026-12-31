@@ -206,6 +206,14 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
               <Icone n="fechar" />
             </button>
           </div>
+          {podeOrganizar && (
+            <div className="nav-criar">
+              <button type="button" aria-label="Novo grupo" onClick={() => setAdministrar({ novo: 'grupo' })}><Icone n="nova" /> Grupo</button>
+              {categorias.some((g) => g.nivel >= 3 && !g.arquivada_em) && (
+                <button type="button" aria-label="Novo canal" onClick={() => setAdministrar({ novo: 'canal', escolher: true, grupo: canalDaTela?.grupo })}><Icone n="nova" /> Canal</button>
+              )}
+            </div>
+          )}
           <div className="nav-corpo">
             <Arvore canalAtual={doEndereco ?? (pagina?.id === documento ? pagina?.canal : undefined)} />
           </div>
