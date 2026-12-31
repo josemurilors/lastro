@@ -22,7 +22,6 @@ docker run -d --name "$nome" --network none -e AUDITORIA_MAXIMO=4000 -e AUDITORI
   openbao/openbao:2.7.4 /openbao/girar.sh server > /dev/null
 
 bao() { docker exec -e BAO_TOKEN "$nome" bao "$@"; }
-log() { docker exec "$nome" cat "/openbao/logs/$1"; }
 ok() { echo "ok   $1"; }
 morre() { echo "FALHOU: $1" >&2; exit 1; }
 aberto() { for _ in $(seq 30); do bao status > /dev/null 2>&1 && return; sleep 1; done; morre "cofre não abriu"; }
@@ -47,7 +46,8 @@ valor=valor-marcador-$RANDOM$RANDOM
 bao kv put segredos/teste v="$valor" > /dev/null
 [[ $(bao kv get -field=v segredos/teste) == "$valor" ]] || morre "leitura do segredo"
 
-linhas=$(log auditoria.log)
+# Com todos os arquivos: o vigia pode ter girado depois da leitura.
+linhas=$(docker exec "$nome" sh -c 'cat /openbao/logs/auditoria.log*')
 grep -q '"operation":"read".*"path":"segredos/data/teste"' <<< "$linhas" || morre "leitura sem linha na auditoria"
 ok "ler um segredo gera linha na auditoria"
 for v in "$valor" "$secret" "$BAO_TOKEN"; do
