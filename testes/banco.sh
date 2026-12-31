@@ -105,11 +105,11 @@ igual "6: audita o expurgo" "$(app "SELECT count(*) FROM auditoria WHERE acao = 
 # 7
 app "INSERT INTO segredos (rotulo, tipo, caminho_cofre, grupo_leitura, impressoes, criado_por, alterado_por, responsavel_id)
      VALUES ('switch', 'senha', 'rede/switch', 'ti', ARRAY['\\xc0ffee'::bytea], 1, 1, 1)"
-app "UPDATE segredos SET impressoes = impressoes || '\\xbeef'::bytea, trocado_em = now()"
+app "UPDATE segredos SET impressoes = impressoes || '\\xbeefcafe'::bytea, trocado_em = now()"
 igual "7: criar e trocar auditam" \
   "$(app "SELECT string_agg(acao, ',' ORDER BY seq) FROM auditoria WHERE objeto LIKE 'segredo:%'")" 'segredo.criado,segredo.trocado'
 igual "7: sem impressões na auditoria" \
-  "$(app "SELECT count(*) FROM auditoria WHERE detalhes::text ~* 'c0ffee|beef|impress[oõ]es'")" 0
+  "$(app "SELECT count(*) FROM auditoria WHERE detalhes::text ~* 'c0ffee|beefcafe|impress[oõ]es'")" 0
 igual "7: id opaco de 8 caracteres" "$(app 'SELECT length(id) FROM segredos')" 8
 
 # 8
