@@ -2,6 +2,36 @@
 
 Cópia diária, cifrada antes de sair da máquina, enviada com `rclone` a um destino escolhido por quem instala. Só conta como pronta depois de restaurada num lugar vazio.
 
+## Como usar
+
+Precisa de `rclone` (testado com 1.76) e da instalação de pé.
+
+```bash
+infra/copia.sh preparar meu-remoto:lastro   # remoto do seu rclone.conf, ou uma pasta local
+infra/copia.sh kit       # mostra o kit; guarde fora da máquina e confirme
+infra/copia.sh agora     # copia, baixa de volta e confere
+infra/copia.sh agendar   # timer diário do systemd (usuário); `desligar` desfaz
+infra/copia.sh estado    # falha se a última cópia boa tem mais de 48 h
+```
+
+- O remoto é configurado por você (`rclone config`); o script não altera o `rclone.conf`.
+- `.env` é o lugar de `COMPOSE_PROFILES` e afins: o timer não vê variáveis do seu terminal.
+- **Cofre já existente:** rode `infra/iniciar-cofre.sh` de novo para criar a credencial que só lê o snapshot. Ele usa `segredos/chave_recuperacao` e, por alguns segundos, religa o cofre aceitando geração de token root.
+- Retenção: 7 diárias, 4 semanais, 12 mensais, só depois de uma cópia nova conferida.
+- Uma máquina sem sessão aberta só roda o timer com `loginctl enable-linger`.
+
+**Restaurar**, numa instalação vazia (máquina nova, ou `docker compose --profile cofre down -v` e `rm -rf segredos`, que **apagam tudo**):
+
+```bash
+infra/preparar.sh
+echo COMPOSE_PROFILES=cofre >> .env    # se a instalação tinha cofre
+docker compose build
+infra/copia.sh restaurar ultima        # ou a data; cole o kit e termine com linha vazia
+infra/conta-local.sh meu-login         # a conta local não vai na cópia
+```
+
+Com AD, recrie também `segredos/senha_ldap`, `segredos/ldap_ca` e as variáveis do `.env`. Se a restauração falhar depois de começar a gravar, apague os volumes e repita.
+
 ## O que entra
 
 | Item | Como |
@@ -57,6 +87,8 @@ Numa instalação vazia, com o kit em mãos: baixa, confere o SHA-256, restaura 
 - Perder o kit e a máquina é perder tudo. Não há recuperação.
 - Até 24 h de dados podem se perder.
 - Destino na internet recebe só dados cifrados, mas vê tamanhos, horários e quantidade de arquivos.
+- Não aponte duas instalações para a mesma pasta com o mesmo kit: a retenção de uma apagaria cópias da outra.
+- O banco é copiado antes do cofre. Senha **trocada** entre os dois momentos volta com o valor novo, mesmo que o restante do banco seja o anterior.
 
 ## Aceite
 
