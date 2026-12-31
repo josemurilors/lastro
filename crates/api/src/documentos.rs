@@ -16,10 +16,11 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use crate::{
-    acesso::Visao,
+    acesso::{Visao, exigir_ativo},
     erro::{Consulta, Corpo, Erro, codigo},
     estado::Estado,
     fila,
+    memoria::{fontes, titulos_da_pagina},
     permissoes::{Quem, e_membro, equipe_escolhida, previa, publico_do_movimento},
     segredos::{encontrada_em, novo_id},
     sessao::{Autenticado, auditar},
@@ -102,14 +103,14 @@ pub async fn contar_palpite(estado: &Estado, ator: i64) -> Result<(), Erro> {
 }
 
 /// Um `||valor||` que vai virar segredo.
-struct Oculto {
+pub(crate) struct Oculto {
     id: String,
     valor: String,
     rotulo: String,
 }
 
 /// Troca cada `||valor||` do conteúdo por `{{secret:id}}`. Nada vai ao cofre aqui.
-fn ocultar(texto: &mut Texto) -> Result<Vec<Oculto>, Erro> {
+pub(crate) fn ocultar(texto: &mut Texto) -> Result<Vec<Oculto>, Erro> {
     for outro in [&texto.titulo, &texto.resumo] {
         if ocultos::achar(outro).map_or(true, |a| !a.is_empty()) {
             return Err(Erro::Invalido(
@@ -405,8 +406,28 @@ pub(crate) async fn gravar(
     Ok(())
 }
 
+/// A revisão `base + 1` fica com as fontes da revisão `de`; as expurgadas o banco não deixa entrar.
+pub(crate) async fn manter_fontes(
+    conexao: &mut PgConnection,
+    documento: i64,
+    de: i32,
+    base: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO fontes (documento_id, revisao, fonte_id, fonte_revisao)
+         SELECT documento_id, $3 + 1, fonte_id, fonte_revisao FROM fontes
+         WHERE documento_id = $1 AND revisao = $2",
+    )
+    .bind(documento)
+    .bind(de)
+    .bind(base)
+    .execute(conexao)
+    .await?;
+    Ok(())
+}
+
 /// Entra na fila, trava o documento e devolve o canal em que ele está agora.
-async fn travar(conexao: &mut PgConnection, id: i64) -> Result<i64, Erro> {
+pub(crate) async fn travar(conexao: &mut PgConnection, id: i64) -> Result<i64, Erro> {
     fila::entre_mudancas(conexao).await?;
     sqlx::query_scalar("SELECT canal_id FROM documentos WHERE id = $1 FOR NO KEY UPDATE")
         .bind(id)
@@ -534,6 +555,8 @@ async fn nova_revisao(
         }
         r => r?,
     }
+    // Editar mantém as fontes; restaurar traz as da restaurada.
+    manter_fontes(&mut tx, id, restaurada_de.unwrap_or(base), base).await?;
     // O que a IA muda volta a "não revisado".
     if visao.agente {
         sqlx::query("UPDATE documentos SET estado_revisao = 'nao_revisado' WHERE id = $1")
@@ -587,6 +610,7 @@ pub async fn criar(
     }
     let mut tx = estado.cfg.pool.begin().await?;
     conferir_na_gravacao(&mut tx, &eu, n.canal_id, grupo.as_ref()).await?;
+    exigir_ativo(&mut tx, n.canal_id).await?;
     inserir_segredos(&estado, &mut tx, &novos, grupo.as_ref(), n.canal_id, autor).await?;
     let id = inserir(&mut tx, n.canal_id, &n.tipo, autor, &texto).await?;
     crate::tokens::registrar_escrita(&mut tx, &eu.sessao, &format!("documento:{id}")).await?;
@@ -742,7 +766,12 @@ const COM_TRECHO: usize = 20;
 
 /// Põe em cada resultado o trecho que mais casa e a seção dele. Fica sem trecho o que só casou no
 /// título ou ainda não foi indexado. `\u{1}` e `\u{2}` cercam os termos achados.
-async fn por_trechos(estado: &Estado, q: &str, itens: &mut [Value]) -> Result<(), Erro> {
+async fn por_trechos(
+    estado: &Estado,
+    visao: &Visao,
+    q: &str,
+    itens: &mut [Value],
+) -> Result<(), Erro> {
     let ids: Vec<i64> = itens
         .iter()
         .take(COM_TRECHO)
@@ -769,10 +798,11 @@ async fn por_trechos(estado: &Estado, q: &str, itens: &mut [Value]) -> Result<()
             ORDER BY (SELECT count(*) FROM unnest(p.termos) x WHERE x = ANY(m.termos)) DESC, m.inicio
             LIMIT 1
           ) t
-          WHERE d.id = ANY($1) AND r.expurgada_em IS NULL",
+          WHERE d.id = ANY($1) AND d.canal_id = ANY($3) AND r.expurgada_em IS NULL",
     )
     .bind(ids)
     .bind(q)
+    .bind(&visao.canais)
     .fetch_all(&estado.cfg.pool)
     .await?;
     for (id, secao, conteudo, trecho) in achados {
@@ -780,17 +810,14 @@ async fn por_trechos(estado: &Estado, q: &str, itens: &mut [Value]) -> Result<()
             continue;
         };
         item["trecho"] = json!(trecho);
-        // Só `#` a `###` têm âncora na página; um título repetido leva quantos iguais vêm antes.
-        let secoes = secoes::cortar(&conteudo);
-        let titulos: Vec<&str> = secoes
-            .iter()
-            .take(secao as usize + 1)
-            .filter(|s| !s.titulo.is_empty() && !s.texto.trim_start().starts_with("####"))
-            .map(|s| s.titulo)
-            .collect();
-        if let Some((ultimo, antes)) = titulos.split_last() {
-            let iguais = antes.iter().filter(|t| *t == ultimo).count();
-            item["secao"] = json!({ "titulo": ultimo, "iguais_antes": iguais });
+        // O título que a página mostra acima do achado, e a âncora dele.
+        let inicio = secoes::cortar(&conteudo)
+            .get(secao as usize)
+            .map(|s| s.texto);
+        if let Some(texto) = inicio
+            && let Some(t) = titulos_da_pagina(&conteudo).ate(&conteudo, texto)
+        {
+            item["secao"] = json!({ "titulo": t.texto, "ancora": t.ancora });
         }
     }
     Ok(())
@@ -831,7 +858,7 @@ pub async fn listar(
     .await?;
     // A IA tem `lembrar`, que omite a nota inteira se houver senha nela.
     if let (Some(q), false, Some(itens)) = (q, visao.agente, itens.as_array_mut()) {
-        por_trechos(&estado, &q, itens).await?;
+        por_trechos(&estado, &visao, &q, itens).await?;
     }
     Ok(Json(json!({ "itens": itens })))
 }
@@ -842,7 +869,10 @@ pub async fn atual(
     Path(id): Path<i64>,
 ) -> Resposta {
     let visao = Visao::de(&estado, &eu.sessao).await?;
-    buscar_atual(&estado, &visao, id).await
+    let Json(mut atual) = buscar_atual(&estado, &visao, id).await?;
+    let numero = atual["numero"].as_i64().unwrap_or_default() as i32;
+    atual["fontes"] = json!(fontes(&estado, &visao, id, numero).await?);
+    Ok(Json(atual))
 }
 
 pub async fn historico(

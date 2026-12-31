@@ -883,6 +883,7 @@ pub(crate) async fn importar(
         anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         let linhas = documentos::contagem(&d.conteudo, &e.texto).await?;
         documentos::gravar(&mut m.tx, d.id, d.numero, autor, &texto(e), linhas, None).await?;
+        documentos::manter_fontes(&mut m.tx, d.id, d.numero, d.numero).await?;
         descrever(&mut m.tx, d.id, e.cabecalho.descricao.as_deref()).await?;
         guardar_origem(
             &mut m.tx,

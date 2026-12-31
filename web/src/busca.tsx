@@ -1,7 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { api, type Item } from './api'
 import { ESPACOS } from './arvore'
-import { idsDeSecao } from './blocos'
 import { acharCanal, enderecoDo, nomeDoGrupo } from './canais'
 import { Lentos } from './comum'
 import { App } from './contexto'
@@ -13,7 +12,7 @@ type Achado = { chave: string; icone: NomeDeIcone; nome: string; caminho: string
 
 /** Endereço da página, já na seção achada. */
 const enderecoDaPagina = ({ id, secao }: Item) =>
-  `/documentos/${id}${secao ? `#${idsDeSecao(Array(secao.iguais_antes + 1).fill(secao.titulo)).at(-1)}` : ''}`
+  `/documentos/${id}${secao ? `#${secao.ancora}` : ''}`
 
 /** O servidor alterna texto comum e termo achado, separados por U+0001 e U+0002. */
 const Trecho = ({ texto }: { texto: string }) => (

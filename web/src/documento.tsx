@@ -23,11 +23,13 @@ const CABE_PAINEL = matchMedia('(min-width: 768px)')
 export type Modo = 'ler' | 'editar' | 'historico' | 'diff'
 
 /** Uma página: cabeçalho, corpo (leitura, edição, histórico ou comparação), contexto e painel. */
-export function Pagina({ id, modo, de, ate, resposta, salvo, aoAbrir }: {
+export function Pagina({ id, modo, de, ate, citada, resposta, salvo, aoAbrir }: {
   id: string
   modo: Modo
   de: number
   ate: number
+  /** Versão que a citação aberta leu; zero sem citação. */
+  citada: number
   /** O que o servidor disse do último salvamento, para o aviso de senha. */
   resposta?: Salvo
   salvo: (r: Salvo) => void
@@ -146,6 +148,11 @@ export function Pagina({ id, modo, de, ate, resposta, salvo, aoAbrir }: {
         <div className="miolo">
           {erro && <Situacao dados={d} erro={erro} repetir={recarregar} />}
           {resposta && <AvisoDeSenha r={resposta} />}
+          {modo === 'ler' && citada > 0 && citada < d.numero && (
+            <p className="aviso" role="note">
+              Citada na r{citada}; esta é a r{d.numero}. <Link para={`${caminhoBase}/diff?de=${citada}&ate=${d.numero}`}>Ver o que mudou</Link>
+            </p>
+          )}
           {modo === 'ler' && espaco === 'ia' && naoRevisado && !d.arquivado_em && <Revisar d={d} />}
           {d.arquivado_em && <Desarquivar id={d.id} titulo={d.titulo} />}
           {modo === 'editar' ? (
@@ -199,6 +206,7 @@ export function Pagina({ id, modo, de, ate, resposta, salvo, aoAbrir }: {
             ))}
           </ul>
         </section>
+        <Fontes fontes={d.fontes} />
         <ApontaPara links={d.links} />
       </aside>
       {aberto && modo === 'ler' && (
@@ -260,6 +268,23 @@ function Indice({ texto }: { texto: string }) {
           ))}
         </ul>
       </nav>
+    </section>
+  )
+}
+
+/** De onde a IA tirou o que guardou, cada uma na versão que ela leu. */
+function Fontes({ fontes }: { fontes: Documento['fontes'] }) {
+  if (!fontes.length) return null
+  return (
+    <section>
+      <h2>Fontes</h2>
+      <ul>
+        {fontes.map((f) => (
+          <li key={`${f.id} ${f.revisao}`}>
+            <Link para={`/documentos/${f.id}?v=${f.revisao}`}>{f.titulo}</Link> <small>r{f.revisao}{f.atual > f.revisao && ' · mudou desde então'}</small>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }

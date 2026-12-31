@@ -1122,6 +1122,7 @@ dependencies = [
  "serde",
  "sha2",
  "similar",
+ "unicode-normalization",
 ]
 
 [[package]]

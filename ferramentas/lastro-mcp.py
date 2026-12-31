@@ -24,12 +24,19 @@ TETO = 128 * 1024
 PRAZO = 15
 TEXTO = {"type": "string", "pattern": r"\S"}
 PERGUNTA = {**TEXTO, "maxLength": 2000}
+ID = {"type": "integer", "minimum": 1}
+
+
+def _objeto(campos, obrigatorios):
+    return {"type": "object", "additionalProperties": False,
+            "properties": campos, "required": obrigatorios}
+
+
 FERRAMENTAS = [
     {
         "name": nome, "description": descricao,
-        "annotations": {"readOnlyHint": True},
-        "inputSchema": {"type": "object", "additionalProperties": False,
-                        "properties": campos, "required": obrigatorios},
+        "annotations": {"readOnlyHint": nome != "guardar"},
+        "inputSchema": _objeto(campos, obrigatorios),
     }
     for nome, descricao, campos, obrigatorios in [
         ("mapa", "Veja o que existe na memória, com filtro opcional por canal.",
@@ -37,9 +44,18 @@ FERRAMENTAS = [
         ("lembrar", "Antes de responder de memória sobre projetos, decisões ou preferências, "
          "busque com palavras específicas e até três formulações.",
          {"perguntas": {"type": "array", "items": PERGUNTA, "minItems": 1, "maxItems": 3},
+          "canal": ID,
           "limite_bytes": {"type": "integer", "minimum": 0, "maximum": 12000}}, ["perguntas"]),
         ("abrir", "Abra pela referência quando o trecho recuperado não bastar.",
          {"ref": PERGUNTA}, ["ref"]),
+        ("guardar", "Grave só quando o usuário pedir e cite em fontes as revisões usadas.",
+         {"canal": ID, "titulo": TEXTO, "texto": {**TEXTO, "maxLength": 100 * 1024},
+          "descricao": {**TEXTO, "maxLength": 160, "pattern": r"^[^\r\n]*\S[^\r\n]*$"},
+          "tipo": {**TEXTO, "enum": ["decisao", "solucao", "medicao", "fato"]},
+          "fontes": {"type": "array", "items": _objeto({"id": ID, "revisao": ID}, ["id", "revisao"]),
+                     "minItems": 0, "maxItems": 20},
+          "substitui": _objeto({"id": ID, "base": ID}, ["id", "base"]),
+          "nova": {"type": "boolean"}}, ["canal", "titulo", "texto", "descricao", "tipo"]),
     ]
 ]
 ESQUEMAS = {item["name"]: item["inputSchema"] for item in FERRAMENTAS}
@@ -85,14 +101,37 @@ def _origem():
         raise ErroLastro("Configure LASTRO_URL com uma origem HTTP ou HTTPS válida.") from None
     if url.scheme == "http":
         if url.hostname == "localhost":
-            return "http://127.0.0.1" + (f":{porta}" if porta is not None else "")
+            conexao = "http://127.0.0.1" + (f":{porta}" if porta is not None else "")
+            return url._replace(path="").geturl(), conexao
         try:
             local = ipaddress.ip_address(url.hostname).is_loopback
         except ValueError:
             local = False
         if not local:
             raise ErroLastro("HTTP sem TLS só é permitido em loopback. Use HTTPS em LASTRO_URL.")
-    return url._replace(path="").geturl()
+    origem = url._replace(path="").geturl()
+    return origem, origem
+
+
+def _conflito(erro):
+    try:
+        corpo = erro.read(TETO + 1)
+        dados = json.loads(corpo.decode("utf-8")) if len(corpo) <= TETO else None
+    except (OSError, HTTPException, ValueError, RecursionError):
+        return None
+    if not isinstance(dados, dict) or not isinstance(dados.get("erro"), str):
+        return None
+    candidatas = dados.get("candidatas")
+    if isinstance(candidatas, list) and 1 <= len(candidatas) <= 3 and all(
+        isinstance(nota, dict) and _valido(nota.get("id"), ID)
+        and isinstance(nota.get("titulo"), str) for nota in candidatas
+    ):
+        lista = "\n".join(f'[{nota["id"]}] {nota["titulo"]}' for nota in candidatas)
+        return f'{dados["erro"]}\n{lista}\nInforme substitui ou nova: true.'
+    atual = dados.get("atual")
+    if isinstance(atual, dict) and _valido(atual.get("numero"), ID):
+        return f'{dados["erro"]}\nVersão atual: {atual["numero"]}.'
+    return None
 
 
 def _erro_http(erro):
@@ -117,7 +156,8 @@ def _expirou(_sinal=None, _quadro=None):
 
 
 def _consultar(nome, argumentos):
-    url = _origem() + "/api/memoria/" + nome
+    origem, conexao = _origem()
+    url = conexao + "/api/memoria/" + nome
     token = _token()
     contexto = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     try:
@@ -129,7 +169,7 @@ def _consultar(nome, argumentos):
     cliente = build_opener(ProxyHandler({}), SemRedirecionamento(), HTTPSHandler(context=contexto))
     corpo = None
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
-    if nome == "lembrar":
+    if nome in ("lembrar", "guardar"):
         corpo = json.dumps(argumentos).encode("utf-8")
         headers["Content-Type"] = "application/json"
     elif argumentos:
@@ -137,10 +177,13 @@ def _consultar(nome, argumentos):
     signal.setitimer(signal.ITIMER_REAL, PRAZO)
     try:
         with cliente.open(Request(url, data=corpo, headers=headers), timeout=PRAZO) as resposta:
+            if nome == "guardar" and resposta.status != 201:
+                raise ErroLastro("O Lastro retornou uma resposta inválida.")
             dados = resposta.read(TETO + 1)
     except HTTPError as erro:
         with erro:
-            raise ErroLastro(_erro_http(erro)) from None
+            mensagem = _conflito(erro) if nome == "guardar" and erro.code == 409 else None
+            raise ErroLastro((mensagem or _erro_http(erro)).replace(token, "[token ocultado]")) from None
     except (OSError, HTTPException, ValueError) as erro:
         causa = erro.reason if isinstance(erro, URLError) else erro
         if isinstance(causa, ssl.SSLCertVerificationError):
@@ -159,29 +202,42 @@ def _consultar(nome, argumentos):
             isinstance(dados.get(campo), str) for campo in ("texto", "aviso")
         ):
             raise ValueError
+        if nome == "guardar" and not all(_valido(dados.get(campo), ID) for campo in ("id", "numero")):
+            raise ValueError
     except (ValueError, RecursionError):
         raise ErroLastro("O Lastro retornou uma resposta inválida.") from None
-    return (dados["texto"] + "\n\n" + dados["aviso"]).replace(token, "[token ocultado]")
+    texto = dados["texto"] + "\n\n" + dados["aviso"]
+    if nome in ("lembrar", "abrir") and "/documentos/" in dados["texto"]:
+        texto += f"\n\nEndereços a partir de {origem}"
+    return texto.replace(token, "[token ocultado]")
 
 
 def _valido(valor, esquema):
     tipo = esquema["type"]
     if tipo == "string":
         return (isinstance(valor, str) and bool(valor.strip())
-                and ("maxLength" not in esquema or len(valor.encode("utf-8")) <= esquema["maxLength"]))
+                and ("enum" not in esquema or valor in esquema["enum"])
+                and ("maxLength" not in esquema or len(valor.encode("utf-8")) <= esquema["maxLength"])
+                # Em Python, `$` aceita uma quebra no fim; no JSON Schema, não.
+                and re.search(esquema["pattern"].replace("$", r"\Z"), valor) is not None)
     if tipo == "integer":
-        return type(valor) is int and esquema["minimum"] <= valor <= esquema["maximum"]
+        return (type(valor) is int and esquema["minimum"] <= valor
+                and ("maximum" not in esquema or valor <= esquema["maximum"]))
+    if tipo == "boolean":
+        return type(valor) is bool
+    if tipo == "object":
+        campos = esquema["properties"]
+        return (isinstance(valor, dict) and valor.keys() <= campos.keys()
+                and valor.keys() >= set(esquema["required"])
+                and all(_valido(item, campos[chave]) for chave, item in valor.items()))
     return (isinstance(valor, list) and esquema["minItems"] <= len(valor) <= esquema["maxItems"]
             and all(_valido(item, esquema["items"]) for item in valor))
 
 
 def _chamar(nome, argumentos):
     esquema = ESQUEMAS[nome]
-    campos = esquema["properties"]
     try:
-        if (not isinstance(argumentos, dict) or argumentos.keys() - campos.keys()
-                or set(esquema["required"]) - argumentos.keys()
-                or not all(_valido(valor, campos[chave]) for chave, valor in argumentos.items())):
+        if not _valido(argumentos, esquema):
             raise ErroLastro("Argumentos inválidos. Confira o esquema da ferramenta.")
         texto = _consultar(nome, argumentos)
         erro = False
@@ -241,6 +297,9 @@ def _pedido(mensagem, inicializado):
         resultado = _chamar(nome, parametros.get("arguments", {}))
     if moderna:
         resultado.update(resultType="complete", _meta={META + "serverInfo": INFO})
+        if metodo in ("server/discover", "tools/list"):
+            # Obrigatórios nesta versão; zero: a lista muda quando o Lastro é atualizado.
+            resultado.update(ttlMs=0, cacheScope="public")
     return {"result": resultado}
 
 

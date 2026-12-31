@@ -1418,6 +1418,10 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
             true,
         );
     }
+    let guardada = json!({ "canal": herda, "titulo": "t", "texto": "c", "descricao": "d",
+                           "tipo": "fato" });
+    let rota = "/memoria/guardar";
+    caso("post", rota, rota.into(), Some(guardada), true);
     // Permissões: quem está fora do canal não lê nem muda as listas dele. Onde o Administrador
     // pode por contrato (contas, papéis, equipes, quem revela), o alvo não existe.
     for (metodo, rota, caminho) in [

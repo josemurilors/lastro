@@ -1,5 +1,9 @@
 //! Seções Markdown em ordem de origem, com os cabeçalhos no próprio texto.
 
+use std::collections::HashMap;
+
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
 /// Uma seção com os espaços, as quebras de linha e o cabeçalho originais.
 #[derive(Debug)]
 pub struct Secao<'a> {
@@ -61,6 +65,39 @@ pub fn cortar(texto: &str) -> Vec<Secao<'_>> {
     secoes
 }
 
+/// Âncoras na ordem de leitura: a mesma regra de `idsDeSecao` em `web/src/blocos.ts`, que dá os
+/// ids aos títulos na página.
+pub fn ancoras<'a>(titulos: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut proximos: HashMap<String, usize> = HashMap::new();
+    let ancora = |titulo: &str| {
+        let normal = titulo
+            .nfd()
+            .filter(|&c| !is_combining_mark(c))
+            .collect::<String>()
+            .to_lowercase();
+        let base = normal
+            .split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = if base.is_empty() {
+            "secao".into()
+        } else {
+            base
+        };
+        let mut id = base.clone();
+        let mut n = proximos.get(&base).copied().unwrap_or(2);
+        while proximos.contains_key(&id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        proximos.insert(id.clone(), 2);
+        proximos.insert(base, n);
+        id
+    };
+    titulos.into_iter().map(ancora).collect()
+}
+
 /// Fatia em até limite bytes, preferindo finais de linha e, sem eles, espaços. Exige limite de pelo menos quatro bytes.
 pub fn partes(mut texto: &str, limite: usize) -> impl Iterator<Item = &str> {
     assert!(limite >= 4);
@@ -87,6 +124,15 @@ pub fn partes(mut texto: &str, limite: usize) -> impl Iterator<Item = &str> {
 mod testes {
     use super::*;
     use proptest::prelude::*;
+
+    /// Os casos de `web/testes/blocos.test.ts`: os dois lados têm de dar os mesmos ids.
+    #[test]
+    fn ancoras_distinguem_repeticoes_acentos_e_sufixos_ja_usados() {
+        assert_eq!(
+            ancoras(["Ação", "acao-2", "AÇÃO", "ação", "!", "?"]),
+            ["acao", "acao-2", "acao-3", "acao-4", "secao", "secao-2"]
+        );
+    }
 
     #[test]
     fn cercas_respeitam_tipo_largura_e_fecho() {

@@ -112,6 +112,7 @@ rotas! {
     "/memoria/mapa" => get memoria::mapa;
     "/memoria/lembrar" => post memoria::lembrar;
     "/memoria/abrir" => get memoria::abrir;
+    "/memoria/guardar" => post memoria::guardar;
     "/canais" => get canais::listar, post canais::criar_canal;
     "/canais/{id}" => put canais::alterar_canal;
     "/canais/{id}/informacoes" => get canais::informacoes;

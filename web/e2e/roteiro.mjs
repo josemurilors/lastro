@@ -1361,6 +1361,17 @@ async function config(p) {
   assert.equal((await p.request.get('/api/documentos', cabecalho)).status(), 200)
   assert.equal((await p.request.get('/api/usuarios', cabecalho)).status(), 403)
   await botao(copia, 'Fechar').click()
+  const mandar = async (rota, data) => {
+    const r = await p.request.post(`/api${rota}`, { ...cabecalho, data })
+    assert.equal(r.status(), 201, `${rota}: ${await r.text()}`)
+    return r.json()
+  }
+  const grupo = await mandar('/categorias', { nome: 'Memória', espaco: 'ia', grupo_leitura: null })
+  const canal = (await mandar('/canais', { nome: 'decisões', categoria_id: grupo.id, grupo_leitura: null })).id
+  const nota = { canal, descricao: 'Porta do servidor', tipo: 'fato' }
+  const fonte = await mandar('/memoria/guardar', { ...nota, titulo: 'Medição da porta', texto: '## Resultado\n\nA porta é 443.' })
+  await mandar('/memoria/guardar', { ...nota, titulo: 'Medição da porta', texto: '## Resultado\n\nA porta é 8443.', substitui: { id: fonte.id, base: 1 } })
+  const guardada = await mandar('/memoria/guardar', { ...nota, titulo: 'Usar conexão cifrada', texto: 'Vale a porta medida.', fontes: [{ id: fonte.id, revisao: 1 }] })
   await visivel(p.getByRole('listitem', { name: 'ajudante' }))
   await capturar(p, 'tokens')
   await aba('IA').click()
@@ -1370,6 +1381,21 @@ async function config(p) {
   await visivel(p.getByText(/esta sessão/))
   await capturar(p, 'sessoes')
   passo('configurações: chave da IA, token mostrado uma vez e aceito no cabeçalho, sessões')
+
+  await p.goto(`/documentos/${guardada.id}`)
+  const contexto = p.getByRole('complementary', { name: 'Contexto' })
+  await visivel(contexto.getByRole('heading', { name: 'Fontes' }))
+  await visivel(contexto.getByText('r1 · mudou desde então'))
+  await capturar(p, 'fontes')
+  await ligacao(contexto, 'Medição da porta').click()
+  await visivel(p.getByText('Citada na r1; esta é a r2.'))
+  await capturar(p, 'citada')
+  await ligacao(centro(p), 'Ver o que mudou').click()
+  await p.waitForURL(/diff\?de=1&ate=2$/)
+  await p.goto(`/documentos/${fonte.id}?v=2#resultado`)
+  await visivel(titulo(p, 'Medição da porta'))
+  assert.equal(await p.getByText(/^Citada na/).count(), 0)
+  passo('nota guardada pela IA mostra as fontes; citação antiga avisa e leva à comparação')
 }
 
 const modo = process.argv[2]

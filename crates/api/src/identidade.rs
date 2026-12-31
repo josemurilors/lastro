@@ -388,7 +388,7 @@ impl ApiTokenProvider {
     }
 }
 
-/// O que um token alcança; o resto é 403. Organizar grupos e canais é só da IA.
+/// O que um token alcança; o resto é 403. Organizar grupos e canais, e guardar, é só da IA.
 fn permitida(metodo: &str, rota: &str, ia: bool) -> bool {
     match (metodo, rota) {
         (
@@ -409,7 +409,8 @@ fn permitida(metodo: &str, rota: &str, ia: bool) -> bool {
         | ("PUT", "/documentos/{id}/arquivado")
         // POST, mas é leitura.
         | ("POST", "/memoria/lembrar") => true,
-        ("POST", "/categorias" | "/canais") | ("PUT", "/categorias/{id}" | "/canais/{id}") => ia,
+        ("POST", "/categorias" | "/canais" | "/memoria/guardar")
+        | ("PUT", "/categorias/{id}" | "/canais/{id}") => ia,
         _ => false,
     }
 }

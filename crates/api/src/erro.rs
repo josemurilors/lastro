@@ -31,6 +31,8 @@ pub enum Erro {
     Limite,
     /// 409: a IA ia criar um grupo ou canal de nome parecido com os que já existem.
     Parecidos(Value),
+    /// 409: `guardar` ia criar uma nota de título parecido com o de outras.
+    Candidatas(Vec<Value>),
     /// 409: mudança que abre ou fecha acesso; devolve quem ganha, quem perde e o código a repetir.
     Previa(Value),
     Indisponivel(&'static str),
@@ -60,6 +62,11 @@ impl IntoResponse for Erro {
             Erro::Parecidos(lista) => {
                 let corpo = json!({ "erro": "há nomes parecidos; use um deles ou mande mesmo_assim",
                                     "parecidos": lista });
+                return (StatusCode::CONFLICT, Json(corpo)).into_response();
+            }
+            Erro::Candidatas(lista) => {
+                let corpo = json!({ "erro": "há notas de título parecido; use substitui ou mande nova",
+                                    "candidatas": lista });
                 return (StatusCode::CONFLICT, Json(corpo)).into_response();
             }
             Erro::Limite => (StatusCode::TOO_MANY_REQUESTS, "limite atingido"),

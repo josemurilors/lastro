@@ -136,16 +136,21 @@ impl Visao {
     /// Canal em que a pessoa escreve e que aceita informação nova.
     pub async fn canal_para_escrita(&self, estado: &Estado, id: i64) -> Result<(), Erro> {
         self.exigir_escrita(id)?;
-        let arquivado: bool = sqlx::query_scalar(
-            "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL
-             FROM canais c JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
-        )
-        .bind(id)
-        .fetch_one(&estado.cfg.pool)
-        .await?;
-        if arquivado {
-            return Err(Erro::Invalido("canal arquivado"));
-        }
-        Ok(())
+        exigir_ativo(&mut *estado.cfg.pool.acquire().await?, id).await
     }
+}
+
+/// Recusa canal arquivado ou em grupo arquivado. Repita na transação que grava.
+pub async fn exigir_ativo(conexao: &mut PgConnection, canal: i64) -> Result<(), Erro> {
+    let arquivado: bool = sqlx::query_scalar(
+        "SELECT c.arquivado_em IS NOT NULL OR g.arquivada_em IS NOT NULL
+         FROM canais c JOIN categorias g ON g.id = c.categoria_id WHERE c.id = $1",
+    )
+    .bind(canal)
+    .fetch_one(conexao)
+    .await?;
+    if arquivado {
+        return Err(Erro::Invalido("canal arquivado"));
+    }
+    Ok(())
 }

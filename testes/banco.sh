@@ -162,6 +162,39 @@ falha "concorrência: a segunda recebe DT409" lastro_app DT409 "$(rev "$doc" 0 $
 wait "$primeira" || morre "a primeira transação deveria passar: $(cat "$tmp/a")"
 ok "concorrência: a primeira passa"
 
+# Fontes × expurgo (docs/fontes.md): o vínculo para a revisão que está sendo expurgada não entra.
+app "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES (1, 'doc', $autor)"
+com_fontes=$(app 'SELECT max(id) FROM documentos')
+app "$(rev "$com_fontes" 0 $autor)"
+app "$(rev "$com_fontes" 1 $autor)"
+app "INSERT INTO fontes VALUES ($com_fontes, 2, $com_fontes, 1)"
+dono "BEGIN; SELECT expurgar_revisoes($com_fontes, 1, 1, $autor, 'teste'); SELECT pg_sleep(3); COMMIT" > /dev/null &
+primeira=$!
+for _ in $(seq 50); do
+  [[ $(q postgres "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]] && break
+  sleep 0.1
+done
+igual "fontes: com expurgo em andamento, o vínculo espera e não entra" \
+  "$(app "WITH f AS (INSERT INTO fontes VALUES ($com_fontes, 2, $com_fontes, 1) ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM f")" 0
+wait "$primeira" || morre "o expurgo deveria passar"
+igual "fontes: o expurgo apagou o vínculo que já existia" "$(app 'SELECT count(*) FROM fontes')" 0
+falha "fontes: app não apaga" lastro_app 42501 'DELETE FROM fontes'
+# Quem grava tem a auditoria e depois pede a revisão citada: o expurgo não pode inverter a ordem.
+app "$(rev "$com_fontes" 2 $autor)"
+entrar -U lastro_app > "$tmp/a" 2>&1 <<SQL &
+BEGIN; SELECT auditar($autor, 'teste', 'ordem'); SELECT pg_sleep(3);
+INSERT INTO fontes VALUES ($com_fontes, 3, $com_fontes, 2); COMMIT;
+SQL
+primeira=$!
+for _ in $(seq 50); do
+  [[ $(q postgres "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]] && break
+  sleep 0.1
+done
+igual "fontes: expurgo durante a gravação não trava os dois" \
+  "$(dono "SELECT expurgar_revisoes($com_fontes, 2, 2, $autor, 'teste')")" 1
+wait "$primeira" || morre "fontes: a gravação deveria passar: $(cat "$tmp/a")"
+igual "fontes: o vínculo recém-gravado sai com o expurgo" "$(app 'SELECT count(*) FROM fontes')" 0
+
 antes=$(app 'SELECT count(*) FROM auditoria')
 pids=()
 for i in $(seq 20); do

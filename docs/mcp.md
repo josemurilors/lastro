@@ -1,6 +1,6 @@
 # Memória do Lastro por MCP
 
-O servidor local oferece três ferramentas de leitura por stdio. Use Python 3.10 ou superior em Linux ou macOS. O servidor aceita MCP 2026-07-28 e clientes com a negociação anterior por `initialize`. [Especificação MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+O servidor local oferece três ferramentas de leitura e uma de escrita por stdio. Use Python 3.10 ou superior em Linux ou macOS. O servidor aceita MCP 2026-07-28 e clientes com a negociação anterior por `initialize`. [Especificação MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
 
 ## Token e certificado
 
@@ -62,6 +62,14 @@ Confira com `codex mcp list`. [Documentação do Codex](https://learn.chatgpt.co
 ### Cliente genérico
 
 Selecione **stdio**. Use `python3` como comando e o caminho absoluto de `ferramentas/lastro-mcp.py` como único argumento do Python. Informe os caminhos absolutos em `LASTRO_TOKEN_ARQUIVO` e, se necessário, `LASTRO_CA`. Para outra instalação, defina também `LASTRO_URL`.
+
+## Consultar e guardar
+
+Use `lembrar` primeiro para consultar a memória. Passe até três perguntas e, se quiser restringir a busca, o ID numérico positivo do `canal`. Use `abrir` quando precisar conferir a referência. Quando a resposta traz endereços `/documentos/…`, a última linha informa a origem para montar os links completos.
+
+Use `guardar` só quando o usuário pedir. A ferramenta exige token de IA com escrita habilitada e recebe `canal` (ID do espaço IA), `titulo`, `texto` (até 100 KiB em UTF-8), `descricao` (uma linha de até 160 bytes em UTF-8) e `tipo` (`decisao`, `solucao`, `medicao` ou `fato`). Cite as fontes usadas em `fontes`, com até 20 objetos `{id, revisao}`.
+
+Se houver títulos parecidos, o erro lista as candidatas. Use `substitui` com `{id, base}` para criar uma revisão de uma nota do mesmo canal, ou `nova: true` para criar outra nota. Se a revisão de base estiver desatualizada, o erro informa o número atual.
 
 ## Testar e desligar
 

@@ -1,15 +1,24 @@
-//! Leitura textual de memória sobre os canais visíveis à sessão.
+//! Memória sobre os canais visíveis à sessão: leitura textual e o `guardar` da IA.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
-use axum::{Json, extract::State};
-use lastro_core::secoes::{self, Secao};
-use serde::Deserialize;
+use axum::{Json, extract::State, http::StatusCode};
+use lastro_core::{
+    ocultos,
+    secoes::{self, Secao},
+};
+use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use crate::{
-    acesso::Visao,
+    acesso::{Visao, exigir_ativo},
+    documentos::{self, Texto},
     erro::{Consulta, Corpo, Erro},
     estado::Estado,
     fila,
@@ -98,6 +107,162 @@ fn descricao(texto: &str) -> String {
         })
         .map_or(frase.len(), |(i, _)| i + 1);
     linha(&frase[..fim])
+}
+
+/// Um título como a página o desenha.
+pub(crate) struct Titulo {
+    posicao: usize,
+    pub(crate) texto: String,
+    pub(crate) ancora: String,
+}
+
+pub(crate) struct Titulos(Vec<Titulo>);
+
+impl Titulos {
+    /// O título que vale para o trecho `secao` de `conteudo`: o dele ou o último antes. O recorte
+    /// começa na margem; o título, no `#`.
+    pub(crate) fn ate(&self, conteudo: &str, secao: &str) -> Option<&Titulo> {
+        let inicio = secao.as_ptr() as usize - conteudo.as_ptr() as usize;
+        let margem = secao.len() - secao.trim_start_matches(' ').len();
+        self.0.iter().rfind(|t| t.posicao <= inicio + margem)
+    }
+}
+
+/// `[[alvo|apelido]]` como a página mostra.
+fn sem_colchetes(mut texto: &str) -> String {
+    let mut saida = String::new();
+    while let Some((antes, resto)) = texto.split_once("[[")
+        && let Some((miolo, depois)) = resto.split_once("]]")
+    {
+        let (alvo, apelido) = miolo.split_once('|').unwrap_or((miolo, ""));
+        saida.push_str(antes);
+        saida.push_str(match apelido.trim() {
+            "" => alvo.trim(),
+            a => a,
+        });
+        texto = depois;
+    }
+    saida + texto
+}
+
+/// Os títulos de nível 1 a 3, os que ganham âncora na tela, com o texto já sem a marcação.
+// shortcut: imagem e `{{secret:id}}` dentro de um título saem diferentes da tela; tratar se houver.
+pub(crate) fn titulos_da_pagina(conteudo: &str) -> Titulos {
+    let mut achados: Vec<(usize, String)> = Vec::new();
+    // Início, texto pronto e texto ainda por trocar os `[[...]]`: código fica literal.
+    let mut atual: Option<(usize, String, String)> = None;
+    for (evento, faixa) in Parser::new(conteudo).into_offset_iter() {
+        match evento {
+            Event::Start(Tag::Heading { level, .. }) if level <= HeadingLevel::H3 => {
+                atual = Some((faixa.start, String::new(), String::new()));
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((posicao, mut texto, cru)) = atual.take() {
+                    texto.push_str(&sem_colchetes(&cru));
+                    achados.push((posicao, texto));
+                }
+            }
+            Event::Text(t) => {
+                if let Some((_, _, cru)) = &mut atual {
+                    cru.push_str(&t);
+                }
+            }
+            Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                if let Some((_, texto, cru)) = &mut atual {
+                    texto.push_str(&sem_colchetes(cru));
+                    cru.clear();
+                    texto.push_str(&t);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (posicoes, textos): (Vec<usize>, Vec<String>) = achados.into_iter().unzip();
+    let ancoras = secoes::ancoras(textos.iter().map(String::as_str));
+    Titulos(
+        posicoes
+            .into_iter()
+            .zip(textos)
+            .zip(ancoras)
+            .map(|((posicao, texto), ancora)| Titulo {
+                posicao,
+                texto,
+                ancora,
+            })
+            .collect(),
+    )
+}
+
+/// Endereço de uma nota na tela, na revisão lida. Âncora enorme fica de fora: cortada não serve.
+fn endereco(id: i64, revisao: i32, ancora: Option<&str>) -> String {
+    match ancora.filter(|a| a.len() <= 200) {
+        Some(a) => format!("/documentos/{id}?v={revisao}#{a}"),
+        None => format!("/documentos/{id}?v={revisao}"),
+    }
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub(crate) struct Fonte {
+    id: i64,
+    titulo: String,
+    revisao: i32,
+    atual: i32,
+}
+
+/// As fontes da revisão que quem pede vê; para a IA, sem as que têm senha cadastrada.
+pub(crate) async fn fontes(
+    estado: &Estado,
+    visao: &Visao,
+    documento: i64,
+    revisao: i32,
+) -> Result<Vec<Fonte>, Erro> {
+    let mut fontes: Vec<Fonte> = sqlx::query_as(
+        "SELECT d.id, d.titulo, f.fonte_revisao AS revisao, d.revisao_atual AS atual
+         FROM fontes f JOIN documentos d ON d.id = f.fonte_id
+         WHERE (f.documento_id, f.revisao) = ($1, $2) AND d.canal_id = ANY($3)
+         ORDER BY d.id, f.fonte_revisao",
+    )
+    .bind(documento)
+    .bind(revisao)
+    .bind(&visao.canais)
+    .fetch_all(&estado.cfg.pool)
+    .await?;
+    if visao.agente {
+        let lidas: Vec<_> = fontes
+            .iter()
+            .flat_map(|f| [(f.id, f.revisao), (f.id, f.atual)])
+            .collect();
+        let com = tokens::com_senha(estado, &lidas).await?;
+        fontes.retain(|f| !com.contains(&f.id));
+    }
+    Ok(fontes)
+}
+
+/// Linhas que avisam das fontes com revisão mais nova, cada uma começando em quebra de linha.
+async fn fontes_mudadas(
+    estado: &Estado,
+    visao: &Visao,
+    documento: i64,
+    revisao: i32,
+) -> Result<String, Erro> {
+    let mut texto = String::new();
+    for f in fontes(estado, visao, documento, revisao).await? {
+        if f.atual <= f.revisao {
+            continue;
+        }
+        if texto.len() > 800 {
+            texto.push_str("\n[Há mais fontes que mudaram]");
+            break;
+        }
+        texto.push_str(&format!(
+            "\nFonte mudou: [{}] {} r{} → r{}. Confira.",
+            f.id,
+            cortar(&linha(&f.titulo), 170),
+            f.revisao,
+            f.atual
+        ));
+    }
+    Ok(texto)
 }
 
 /// Filtro opcional por id de canal.
@@ -356,15 +521,16 @@ pub async fn abrir(
         && !omitida
         && let Some(conteudo) = &nota.conteudo
     {
-        if conteudo.len() <= ABRIR {
-            let cabecalho = format!("{}\n\n", rotulo(nota.id, &nota.titulo, nota.historico));
-            return resposta(if cabecalho.len() + conteudo.len() <= ABRIR {
-                cabecalho + conteudo
-            } else {
-                conteudo.clone()
-            });
+        let cabecalho = format!(
+            "{} {}{}",
+            rotulo(nota.id, &nota.titulo, nota.historico),
+            endereco(nota.id, nota.revisao, None),
+            fontes_mudadas(&estado, &visao, nota.id, nota.revisao).await?
+        );
+        if cabecalho.len() + 2 + conteudo.len() <= ABRIR {
+            return resposta(format!("{cabecalho}\n\n{conteudo}"));
         }
-        return abrir_longa(&estado, nota, conteudo, secao).await;
+        return abrir_longa(&estado, nota, &cabecalho, conteudo, secao).await;
     }
 
     let mut texto = if notas.iter().any(|n| n.exata) {
@@ -423,6 +589,22 @@ fn superado(titulo: &str, texto: &str) -> bool {
     })
 }
 
+/// O rótulo de uma seção mostrada: o de abrir e o endereço na tela.
+fn secao_mostrada(
+    id: i64,
+    revisao: i32,
+    (conteudo, titulos): (&str, &Titulos),
+    i: usize,
+    parte: &Secao<'_>,
+) -> String {
+    let ancora = titulos.ate(conteudo, parte.texto).map(|t| &*t.ancora);
+    format!(
+        "{} {}",
+        secao_rotulo(id, i, parte),
+        endereco(id, revisao, ancora)
+    )
+}
+
 fn secao_rotulo(id: i64, i: usize, parte: &Secao<'_>) -> String {
     let titulo = if parte.titulo.is_empty() {
         "Início"
@@ -440,10 +622,15 @@ fn secao_rotulo(id: i64, i: usize, parte: &Secao<'_>) -> String {
 async fn abrir_longa(
     estado: &Estado,
     nota: &Abertura,
+    cabecalho: &str,
     conteudo: &str,
     secao: Option<&str>,
 ) -> Resposta {
     let secoes = secoes::cortar(conteudo);
+    let titulos = titulos_da_pagina(conteudo);
+    let mostrada = |j: usize, parte: &Secao<'_>| {
+        secao_mostrada(nota.id, nota.revisao, (conteudo, &titulos), j, parte)
+    };
     let mut ambiguas = Vec::new();
     let alvo = if let Some(nome) = secao {
         if let Some(posicao) = nome.strip_prefix('@') {
@@ -475,8 +662,7 @@ async fn abrir_longa(
     };
 
     let mut texto = format!(
-        "{}\n{}\n\n",
-        rotulo(nota.id, &nota.titulo, nota.historico),
+        "{cabecalho}\n{}\n\n",
         estado_atual(conteudo, nota.historico)
     );
     let mut lista = String::from("\nSeções para abrir:\n");
@@ -498,15 +684,12 @@ async fn abrir_longa(
             if let Some(parte) = secoes.get(j) {
                 vizinhas.push_str(&format!(
                     "\n\nVizinha {}\n{}",
-                    secao_rotulo(nota.id, j, parte),
+                    mostrada(j, parte),
                     cortar_palavra(parte.texto, 900)
                 ));
             }
         }
-        texto.push_str(&format!(
-            "Seção pedida {}\n",
-            secao_rotulo(nota.id, i, &secoes[i])
-        ));
+        texto.push_str(&format!("Seção pedida {}\n", mostrada(i, &secoes[i])));
         let rodape = "\n[Nota longa. Abra pelas referências de seção.]\n";
         let espaco = ABRIR - texto.len() - vizinhas.len() - lista.len() - rodape.len();
         texto.push_str(cortar_palavra(secoes[i].texto, espaco));
@@ -634,6 +817,7 @@ pub(crate) async fn indexar(tx: &mut PgConnection, canais: &[i64]) -> Result<usi
 #[derive(Deserialize)]
 pub struct Perguntas {
     perguntas: Vec<String>,
+    canal: Option<i64>,
     limite_bytes: Option<usize>,
 }
 
@@ -673,13 +857,18 @@ pub async fn lembrar(
     let _vaga = vaga().await?;
     let mut tx = abrir_leitura(&estado).await?;
     let visao = Visao::ler(&mut tx, &eu.sessao).await?;
-    indexar(&mut tx, &visao.canais).await?;
+    // Como em `mapa`: o canal que a sessão não vê não se distingue do inexistente.
+    let mut canais = visao.canais.clone();
+    if let Some(canal) = pedido.canal {
+        canais.retain(|&c| c == canal);
+    }
+    indexar(&mut tx, &canais).await?;
     let proximos = match &modelo {
-        Some((id, Some(v))) => vetores::proximos(&mut tx, id, &visao.canais, v).await?,
+        Some((id, Some(v))) => vetores::proximos(&mut tx, id, &canais, v).await?,
         _ => Default::default(),
     };
     let mut candidatos: Vec<Candidato> = sqlx::query_as(include_str!("memoria_busca.sql"))
-        .bind(&visao.canais)
+        .bind(&canais)
         .bind(&pedido.perguntas)
         .bind(proximos.pergunta)
         .bind(proximos.documento)
@@ -700,7 +889,14 @@ pub async fn lembrar(
         Some((_, None)) => cortar(SO_TEXTO, limite),
         _ => "",
     };
-    resposta(falha.to_string() + &renderizar(&candidatos, limite - falha.len()))
+    let mut avisos = HashMap::new();
+    for c in candidatos.iter().filter(|c| c.conteudo.is_some()) {
+        avisos.insert(
+            c.id,
+            fontes_mudadas(&estado, &visao, c.id, c.revisao).await?,
+        );
+    }
+    resposta(falha.to_string() + &renderizar(&candidatos, &avisos, limite - falha.len()))
 }
 
 fn data(texto: &str) -> Option<(u32, u32, u32)> {
@@ -833,27 +1029,42 @@ fn montar_nota<'a>(
     candidatos: &'a [Candidato],
     cota: usize,
     exibidos: &mut HashSet<(i64, i32)>,
+    aviso_de_fontes: &str,
 ) -> String {
     let secoes = secoes::cortar(conteudo);
+    let titulos = titulos_da_pagina(conteudo);
+    let mostrada = |j: usize| secao_mostrada(c.id, c.revisao, (conteudo, &titulos), j, &secoes[j]);
     let partes = trechos(&secoes);
     let i = c.secao as usize;
     let (inicio, fim) = (c.inicio as usize, c.fim as usize);
     let visto = primeiras_linhas(conteudo).len();
+    // O endereço nunca sai cortado: é reservado antes do título. Sem caber nem `[id] endereço`,
+    // a nota fica de fora.
+    let link = endereco(c.id, c.revisao, None);
+    let fixo = rotulo(c.id, "", c.historico).len() + 1 + link.len();
+    let Some(sala) = cota.checked_sub(fixo) else {
+        let minima = format!("[{}] {link}", c.id);
+        return if minima.len() <= cota {
+            minima
+        } else {
+            String::new()
+        };
+    };
+    let titulo = linha(&c.titulo);
     let mut nota = format!(
-        "{}\n{}",
-        rotulo(c.id, &c.titulo, c.historico),
+        "{} {link}{aviso_de_fontes}\n{}",
+        rotulo(c.id, cortar(&titulo, sala), c.historico),
         estado_atual(conteudo, c.historico)
     );
     let mut espaco = cota.saturating_sub(nota.len());
     let mut usados = HashSet::from([inicio]);
-    let cabecalho =
-        |papel: &str, j: usize| format!("\n\n{papel} {}\n", secao_rotulo(c.id, j, &secoes[j]));
+    let cabecalho = |papel: &str, j: usize| format!("\n\n{papel} {}\n", mostrada(j));
 
     let nova = mais_nova(&secoes, i, &conteudo[inicio..fim]).map(|(j, parte, (ano, mes, dia))| {
         let onde = parte.as_ptr() as usize - conteudo.as_ptr() as usize;
         let cab = format!(
             "\n\nMais recente relacionada {} · {ano:04}-{mes:02}-{dia:02}\n",
-            secao_rotulo(c.id, j, &secoes[j])
+            mostrada(j)
         );
         (j, cab, (onde, onde + parte.len()))
     });
@@ -864,8 +1075,9 @@ fn montar_nota<'a>(
     let achado = if inicio + conteudo[inicio..fim].trim_end().len() <= visto {
         Some(format!(
             "\n\nTrecho encontrado {}: nas primeiras linhas.",
-            secao_rotulo(c.id, i, &secoes[i])
+            mostrada(i)
         ))
+        .filter(|aviso| aviso.len() <= espaco)
     } else {
         pedaco(
             conteudo,
@@ -930,7 +1142,7 @@ fn montar_nota<'a>(
     cortar_palavra(&nota, cota).into()
 }
 
-fn renderizar(candidatos: &[Candidato], limite: usize) -> String {
+fn renderizar(candidatos: &[Candidato], avisos: &HashMap<i64, String>, limite: usize) -> String {
     if candidatos.is_empty() {
         return cortar("Nenhum trecho encontrado.", limite).into();
     }
@@ -945,14 +1157,20 @@ fn renderizar(candidatos: &[Candidato], limite: usize) -> String {
         .collect();
     let mut orcamento = limite.saturating_sub(texto.len() + (limite / 5).min(1400));
     let mut exibidos = HashSet::new();
+    let mut primeira = true;
     for (k, (c, conteudo)) in notas.iter().enumerate() {
         // O que uma nota não usa passa para as seguintes.
         let cota = (orcamento / (notas.len() - k)).saturating_sub(2);
-        let nota = montar_nota(c, conteudo, candidatos, cota, &mut exibidos);
+        let aviso = avisos.get(&c.id).map_or("", String::as_str);
+        let nota = montar_nota(c, conteudo, candidatos, cota, &mut exibidos, aviso);
+        if nota.is_empty() {
+            continue;
+        }
         orcamento = orcamento.saturating_sub(nota.len() + 2);
-        if k > 0 {
+        if !primeira {
             texto.push_str("\n\n");
         }
+        primeira = false;
         texto.push_str(&nota);
     }
 
@@ -979,4 +1197,266 @@ fn renderizar(candidatos: &[Candidato], limite: usize) -> String {
         }
     }
     cortar_palavra(&texto, limite).into()
+}
+
+/// Teto em bytes da descrição, o mesmo da coluna.
+const DESCRICAO: usize = 160;
+const FONTES: usize = 20;
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Citada {
+    id: i64,
+    revisao: i32,
+}
+
+#[derive(Deserialize)]
+pub struct Substituicao {
+    id: i64,
+    base: i32,
+}
+
+/// O que a IA manda guardar.
+#[derive(Deserialize)]
+pub struct Guardar {
+    canal: i64,
+    titulo: String,
+    texto: String,
+    descricao: String,
+    tipo: String,
+    fontes: Option<Vec<Citada>>,
+    substitui: Option<Substituicao>,
+    nova: Option<bool>,
+}
+
+/// As notas ativas do espaço IA de título parecido com o pedido, menos as de `fora`: todas, ou as
+/// `limite` mais parecidas.
+async fn parecidas(
+    conexao: &mut PgConnection,
+    visao: &Visao,
+    titulo: &str,
+    fora: &[i64],
+    limite: Option<i64>,
+) -> Result<Vec<(i64, i32, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT d.id, d.revisao_atual, d.titulo
+         FROM documentos d
+         JOIN canais c ON c.id = d.canal_id
+         JOIN categorias g ON g.id = c.categoria_id
+         WHERE d.canal_id = ANY($1) AND g.espaco = 'ia' AND d.arquivado_em IS NULL
+           AND c.arquivado_em IS NULL AND g.arquivada_em IS NULL
+           AND similarity(lower(unaccent(d.titulo)), lower(unaccent($2))) >= 0.6
+           AND d.id <> ALL($3)
+         ORDER BY similarity(lower(unaccent(d.titulo)), lower(unaccent($2))) DESC, d.id LIMIT $4",
+    )
+    .bind(&visao.canais)
+    .bind(titulo)
+    .bind(fora)
+    .bind(limite)
+    .fetch_all(conexao)
+    .await
+}
+
+/// Grava uma nota da IA, ou uma revisão de uma, com descrição e fontes numa transação só.
+pub async fn guardar(
+    State(estado): State<Arc<Estado>>,
+    eu: Autenticado,
+    Corpo(p): Corpo<Guardar>,
+) -> Result<(StatusCode, Json<Value>), Erro> {
+    let visao = Visao::de(&estado, &eu.sessao).await?;
+    // Só token de IA: a porta já recusa o de pessoa; aqui cai também a sessão da tela.
+    if !(visao.agente && eu.sessao.por_token() && eu.sessao.escopos.is_none()) {
+        return Err(Erro::Proibido);
+    }
+    let autor = eu.sessao.usuario;
+    match &p.substitui {
+        None => visao.canal_para_escrita(&estado, p.canal).await?,
+        // Canal arquivado ainda aceita correção, como na edição; qual é o da nota, só na transação.
+        Some(s) => visao.exigir_escrita(visao.documento(&estado, s.id).await?)?,
+    }
+    let tipo = match p.tipo.as_str() {
+        "decisao" => "Decisão",
+        "solucao" => "Solução",
+        "medicao" => "Medição",
+        "fato" => "Fato",
+        _ => {
+            return Err(Erro::Invalido("tipo é decisao, solucao, medicao ou fato"));
+        }
+    };
+    let descricao = p.descricao.trim();
+    if descricao.is_empty()
+        || descricao.len() > DESCRICAO
+        || descricao.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(Erro::Invalido("a descrição é uma linha de 1 a 160 bytes"));
+    }
+    let mut texto = Texto {
+        titulo: p.titulo,
+        conteudo: format!("Tipo: {tipo}\n\n{}", p.texto),
+        resumo: String::new(),
+    };
+    if !documentos::ocultar(&mut texto)?.is_empty()
+        || ocultos::achar(descricao).map_or(true, |a| !a.is_empty())
+    {
+        return Err(Erro::Invalido("um token não cria senha: tire o || ||"));
+    }
+    texto.medidas()?;
+    documentos::sanitizar(
+        &estado,
+        autor,
+        &[
+            ("titulo", &texto.titulo),
+            ("conteudo", &texto.conteudo),
+            ("descricao", descricao),
+        ],
+    )
+    .await?;
+
+    let mut citadas = p.fontes.unwrap_or_default();
+    if citadas.len() > FONTES {
+        return Err(Erro::Invalido("use até 20 fontes"));
+    }
+    citadas.sort_unstable();
+    citadas.dedup();
+    let (ids, numeros): (Vec<i64>, Vec<i32>) = citadas.iter().map(|f| (f.id, f.revisao)).unzip();
+    // Invisível, expurgada ou com senha respondem como a inexistente.
+    let atuais: Vec<(i64, i32)> = sqlx::query_as(
+        "SELECT d.id, d.revisao_atual FROM unnest($1::bigint[], $2::int[]) p(id, numero)
+         JOIN documentos d ON d.id = p.id
+         JOIN revisoes r ON (r.documento_id, r.numero) = (p.id, p.numero)
+         WHERE d.canal_id = ANY($3) AND r.expurgada_em IS NULL",
+    )
+    .bind(&ids)
+    .bind(&numeros)
+    .bind(&visao.canais)
+    .fetch_all(&estado.cfg.pool)
+    .await?;
+    if atuais.len() != citadas.len() {
+        return Err(Erro::NaoEncontrado);
+    }
+    let lidas: Vec<_> = atuais
+        .into_iter()
+        .chain(ids.iter().copied().zip(numeros.iter().copied()))
+        .collect();
+    if !tokens::com_senha(&estado, &lidas).await?.is_empty() {
+        return Err(Erro::NaoEncontrado);
+    }
+
+    // Contado antes de travar o documento, como na edição.
+    let linhas = match &p.substitui {
+        None => (0, 0),
+        Some(s) => {
+            let antes: Option<String> = sqlx::query_scalar(
+                "SELECT conteudo FROM revisoes WHERE documento_id = $1 AND numero = $2",
+            )
+            .bind(s.id)
+            .bind(s.base)
+            .fetch_optional(&estado.cfg.pool)
+            .await?;
+            documentos::contagem(antes.as_deref().unwrap_or_default(), &texto.conteudo).await?
+        }
+    };
+
+    // A candidata com senha não é citada. Conferido antes da transação, que não pede outra conexão
+    // enquanto os outros `guardar` esperam por ela.
+    let procurar = p.substitui.is_none() && p.nova != Some(true);
+    let com_senha: Vec<i64> = if procurar {
+        let mut conexao = estado.cfg.pool.acquire().await?;
+        let todas = parecidas(&mut conexao, &visao, &texto.titulo, &[], None).await?;
+        drop(conexao);
+        let revisoes: Vec<_> = todas.iter().map(|n| (n.0, n.1)).collect();
+        tokens::com_senha(&estado, &revisoes)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut tx = estado.cfg.pool.begin().await?;
+    fila::entre_mudancas(&mut tx).await?;
+    // Um `guardar` por vez: dois iguais ao mesmo tempo não criam duas notas.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('guardar'))")
+        .execute(&mut *tx)
+        .await?;
+    let (id, numero) = if let Some(s) = &p.substitui {
+        let canal = documentos::travar(&mut tx, s.id).await?;
+        let v = Visao::ler(&mut tx, &eu.sessao).await?;
+        if !v.canais.contains(&canal) {
+            return Err(Erro::NaoEncontrado);
+        }
+        if canal != p.canal {
+            return Err(Erro::Invalido("a nota está em outro canal"));
+        }
+        v.exigir_escrita(canal)?;
+        let atual: i32 = sqlx::query_scalar("SELECT revisao_atual FROM documentos WHERE id = $1")
+            .bind(s.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        // Só o número: o texto pode passar do que o MCP aceita ler.
+        if atual != s.base {
+            return Err(Erro::Conflito(json!({ "numero": atual })));
+        }
+        documentos::gravar(&mut tx, s.id, s.base, autor, &texto, linhas, None).await?;
+        (s.id, s.base + 1)
+    } else {
+        let v = Visao::ler(&mut tx, &eu.sessao).await?;
+        v.exigir_escrita(p.canal)?;
+        exigir_ativo(&mut tx, p.canal).await?;
+        if procurar {
+            let candidatas = parecidas(&mut tx, &v, &texto.titulo, &com_senha, Some(3)).await?;
+            if !candidatas.is_empty() {
+                let lista = candidatas
+                    .into_iter()
+                    .map(|(id, _, titulo)| json!({ "id": id, "titulo": titulo }))
+                    .collect();
+                return Err(Erro::Candidatas(lista));
+            }
+        }
+        let id = documentos::inserir(&mut tx, p.canal, "registro", autor, &texto).await?;
+        (id, 1)
+    };
+    sqlx::query(
+        "UPDATE documentos SET descricao = $2, estado_revisao = 'nao_revisado' WHERE id = $1",
+    )
+    .bind(id)
+    .bind(descricao)
+    .execute(&mut *tx)
+    .await?;
+    let gravadas = sqlx::query(
+        "INSERT INTO fontes (documento_id, revisao, fonte_id, fonte_revisao)
+         SELECT $1, $2, * FROM unnest($3::bigint[], $4::int[])",
+    )
+    .bind(id)
+    .bind(numero)
+    .bind(&ids)
+    .bind(&numeros)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    // Expurgada entre a conferência e aqui: o banco não a deixa entrar.
+    if gravadas != ids.len() as u64 {
+        return Err(Erro::NaoEncontrado);
+    }
+    tokens::registrar_escrita(&mut tx, &eu.sessao, &format!("documento:{id}")).await?;
+    tx.commit().await?;
+    let guardado = format!(
+        "Guardado: [{id}] {} r{numero} {}",
+        cortar(&linha(&texto.titulo), 260),
+        endereco(id, numero, None)
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "numero": numero, "texto": guardado, "aviso": AVISO })),
+    ))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn colchetes_no_codigo_do_titulo_ficam_literais() {
+        let titulos = titulos_da_pagina("## `[[a|b]]` e [[c|d]]");
+        assert_eq!(titulos.0[0].ancora, "a-b-e-d");
+    }
 }

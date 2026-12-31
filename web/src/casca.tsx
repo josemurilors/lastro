@@ -161,6 +161,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
         modo={(acao as Modo) ?? 'ler'}
         de={Number(busca.get('de')) || 0}
         ate={Number(busca.get('ate')) || 0}
+        citada={Number(busca.get('v')) || 0}
         resposta={resposta?.caminho === documento ? resposta.r : undefined}
         salvo={salvo(documento)}
         aoAbrir={setPagina}
