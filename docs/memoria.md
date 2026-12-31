@@ -105,6 +105,6 @@ O [pacote Markdown](pacote.md) já tem seu comando próprio.
 
 ### Ordem (planejado)
 1. Identidade e token por IA ([espaços](espacos.md)) (feito).
-2. `mapa`, `lembrar` e `abrir` na API (feito) e por MCP (planejado), só leitura. A mesma prova tem de dar o mesmo resultado do protótipo.
+2. `mapa`, `lembrar` e `abrir` na API e por [MCP local](mcp.md), só leitura. A mesma prova tem de dar o mesmo resultado do protótipo.
 3. `guardar`, no espaço IA.
 4. Uso lado a lado com a memória atual; só então decidir a troca.

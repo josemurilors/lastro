@@ -154,6 +154,7 @@ curl -H "Authorization: Bearer $LASTRO_TOKEN" http://localhost/api/documentos
 
 - O token de uma pessoa nunca pode mais que ela. O de uma IA escreve só no espaço IA e só lê o espaço Humanos se essa chave estiver ligada.
 - Nenhum token mostra senha nem muda permissão.
+- Clientes de IA podem consultar a memória pelo [MCP local de leitura](docs/mcp.md).
 
 Rotas, escopos e limites: [docs/api.md](docs/api.md).
 
