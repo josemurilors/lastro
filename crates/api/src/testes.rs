@@ -2919,3 +2919,106 @@ async fn pacote_entra_no_espaco_ia_sem_misturar() {
     }
     std::fs::remove_dir_all(raiz).unwrap();
 }
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn livro_grava_tudo_ou_nada() {
+    use crate::pacote::{Entrada, Lote, Opcoes, Pasta, Resultado, gravar};
+    let a = ambiente().await;
+    let _local = Cliente::local(&a).await;
+    let autor = crate::sessao::autor_local(&a.estado).await.unwrap();
+    let eu = crate::sessao::Autenticado {
+        token: String::new(),
+        sessao: crate::sessao::sessao_local(autor),
+    };
+    let lote = |nome: &str, notas: &[(&str, &str, &str)]| Lote {
+        nome: nome.into(),
+        grupo: "Estante".into(),
+        canais: vec![Pasta {
+            pasta: "livro".into(),
+            nome: "Livro".into(),
+        }],
+        entradas: notas
+            .iter()
+            .map(|(caminho, descricao, texto)| Entrada {
+                caminho: (*caminho).into(),
+                canal: 0,
+                cabecalho: lastro_core::pacote::Cabecalho {
+                    titulo: format!("{caminho} · Livro"),
+                    tipo: "doc".into(),
+                    revisar_em: None,
+                    descricao: Some((*descricao).into()),
+                },
+                texto: (*texto).into(),
+            })
+            .collect(),
+        barradas: Vec::new(),
+        imagens: None,
+    };
+    let aplicar = async |l: Lote| -> Resultado {
+        let opcoes = Opcoes {
+            aplicar: true,
+            quem_ve: None,
+            espaco: "ia",
+            pular_barradas: true,
+            tudo_ou_nada: true,
+            pai: None,
+        };
+        gravar(&a.estado, &eu, l, &opcoes, |_| {}).await.unwrap()
+    };
+    let um: &[_] = &[("um", "d", "texto")];
+    let r = aplicar(lote("livro-a", um)).await;
+    assert!(r.gravado && r.novas == ["um"]);
+    let r = aplicar(lote("livro-a", um)).await;
+    assert!(r.gravado && r.iguais == 1);
+    let contar = async || -> (i64, i64) {
+        sqlx::query_as("SELECT (SELECT count(*) FROM documentos), (SELECT count(*) FROM revisoes)")
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap()
+    };
+    let antes = contar().await;
+
+    // Descrição vinda do arquivo muda: entra.
+    let r = aplicar(lote("livro-a", &[("um", "outra", "texto")])).await;
+    assert!(r.gravado && r.atualizadas == ["um"]);
+
+    // Descrição editada no Lastro: conflito, e a página nova não entra.
+    sqlx::query("UPDATE documentos SET descricao = 'minha'")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    let dois = [("um", "outra", "texto"), ("dois", "d", "mais")];
+    let r = aplicar(lote("livro-a", &dois)).await;
+    assert!(!r.gravado);
+    assert_eq!(r.conflitos[0].motivo, "descrição editada no Lastro");
+
+    // Linha com cara de senha: nada entra, mesmo pedindo para pular.
+    let ruim = [("tres", "d", "ok"), ("quatro", "d", "a\nSenha: Clara-99")];
+    let r = aplicar(lote("livro-b", &ruim)).await;
+    assert!(!r.gravado);
+    assert_eq!(r.barradas[0].linha, Some(2));
+
+    // O mesmo livro mandado para outro canal não se divide.
+    let mut outro = lote("livro-a", &[("um", "outra", "texto"), ("seis", "d", "x")]);
+    outro.canais[0].nome = "Outro canal".into();
+    let r = aplicar(outro).await;
+    assert!(!r.gravado);
+    assert_eq!(r.conflitos[0].motivo, "já importada em outro canal");
+    // Nem só com capítulos novos.
+    let mut outro = lote("livro-a", &[("sete", "d", "x")]);
+    outro.canais[0].nome = "Outro canal".into();
+    assert!(!aplicar(outro).await.gravado);
+
+    // Canal que o lote não tem vira barrada, sem pânico.
+    let mut torto = lote("livro-d", &[("oito", "d", "x")]);
+    torto.entradas[0].canal = 1;
+    let r = aplicar(torto).await;
+    assert!(!r.gravado);
+    assert_eq!(r.barradas[0].motivo, "canal inexistente no lote");
+
+    // Outro livro com o mesmo nome não entra no canal deste.
+    let r = aplicar(lote("livro-c", &[("cinco", "d", "x")])).await;
+    assert!(!r.gravado && r.conflitos.len() == 1);
+    assert_eq!(contar().await, antes);
+}

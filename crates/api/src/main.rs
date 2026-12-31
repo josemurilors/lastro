@@ -7,6 +7,7 @@ mod anexos;
 mod avisos;
 mod canais;
 mod consultas;
+mod conversor;
 mod documentos;
 mod erro;
 mod estado;
@@ -398,6 +399,11 @@ fn main() -> Result<(), Falha> {
     {
         return anexos::processo_decoder(formato == "pacote");
     }
+    if let [comando, caminho] = args.as_slice()
+        && comando == "converter-arquivo"
+    {
+        return conversor::processo(caminho);
+    }
     executar(args)
 }
 
@@ -406,9 +412,14 @@ async fn executar(args: Vec<String>) -> Result<(), Falha> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["servir"] => servir().await?,
         ["migrar"] => migrar().await?,
+        ["conversor"] => conversor::servir().await?,
         ["conta-local", login] => gerar_conta_local(login)?,
         ["pacote", ref resto @ ..] => pacote::executar(configurar()?, resto).await?,
-        _ => return Err("uso: lastro servir | migrar | conta-local <login> | pacote …".into()),
+        _ => {
+            return Err(
+                "uso: lastro servir | migrar | conversor | conta-local <login> | pacote …".into(),
+            );
+        }
     }
     Ok(())
 }

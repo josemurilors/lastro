@@ -20,7 +20,7 @@ COPY crates/ crates/
 COPY migrations/ migrations/
 RUN touch crates/*/src/*.rs && cargo build --release --locked
 
-FROM debian:13.6-slim
+FROM debian:13.6-slim AS base
 COPY --from=rust /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=rust /src/target/release/lastro /usr/local/bin/
 COPY --from=web /web/dist /app/web
@@ -28,4 +28,14 @@ COPY LICENSE /usr/share/doc/lastro/
 ENV ESTATICOS=/app/web
 USER 10001:10001
 ENTRYPOINT ["lastro"]
+
+# Só o conversor de livros ganha o Poppler (docker compose --profile livros build).
+FROM base AS conversor
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+CMD ["conversor"]
+
+# A imagem da API, por último: é a que sai de um `docker build` sem --target.
+FROM base
 CMD ["servir"]

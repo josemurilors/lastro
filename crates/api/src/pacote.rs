@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use lastro_core::{
@@ -44,9 +44,9 @@ struct Manifesto {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Pasta {
-    pasta: String,
-    nome: String,
+pub(crate) struct Pasta {
+    pub(crate) pasta: String,
+    pub(crate) nome: String,
 }
 
 impl From<Erro> for Falha {
@@ -335,7 +335,8 @@ pub(crate) async fn exportar(
     for (id, caminho, hash, revisar_em, arquivo) in &arquivos {
         let arquivo = anexos::exportar(&mut tx, destino, *id, arquivo).await?;
         fs::write(destino.join(caminho), arquivo)?;
-        guardar_origem(&mut tx, &nome, caminho, *id, hash, revisar_em.as_deref()).await?;
+        let origem = (hash.as_str(), revisar_em.as_deref());
+        guardar_origem(&mut tx, &nome, caminho, *id, origem).await?;
     }
     fs::write(
         destino.join("pacote.json"),
@@ -361,8 +362,7 @@ async fn guardar_origem(
     pacote: &str,
     caminho: &str,
     documento: i64,
-    hash: &str,
-    revisar_em: Option<&str>,
+    (hash, revisar_em): (&str, Option<&str>),
 ) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM origens WHERE pacote = $1 AND documento_id = $2 AND caminho <> $3")
         .bind(pacote)
@@ -371,9 +371,12 @@ async fn guardar_origem(
         .execute(&mut *conexao)
         .await?;
     sqlx::query(
-        "INSERT INTO origens (pacote, caminho, documento_id, hash, revisar_em) VALUES ($1, $2, $3, $4, $5)
+        // `descricao`: a que o pacote e o Lastro tinham em comum; diferença depois é edição.
+        "INSERT INTO origens (pacote, caminho, documento_id, hash, revisar_em, descricao)
+         VALUES ($1, $2, $3, $4, $5, (SELECT descricao FROM documentos WHERE id = $3))
          ON CONFLICT (pacote, caminho) DO UPDATE
-         SET documento_id = excluded.documento_id, hash = excluded.hash, revisar_em = excluded.revisar_em",
+         SET documento_id = excluded.documento_id, hash = excluded.hash,
+             revisar_em = excluded.revisar_em, descricao = excluded.descricao",
     )
     .bind(pacote)
     .bind(caminho)
@@ -435,16 +438,73 @@ fn ler_com_limite(caminho: &Path, rel: &str, limite: u64) -> Result<String, Stri
     String::from_utf8(texto).map_err(|_| format!("{rel}: não é UTF-8"))
 }
 
-/// Uma informação do pacote já conferida.
-struct Entrada {
-    caminho: String,
-    canal: usize,
-    cabecalho: Cabecalho,
-    texto: String,
+/// Uma informação a gravar; `canal` é a posição em `Lote::canais`.
+pub(crate) struct Entrada {
+    pub(crate) caminho: String,
+    pub(crate) canal: usize,
+    pub(crate) cabecalho: Cabecalho,
+    pub(crate) texto: String,
 }
 
-/// Arquivo que não entra: caminho e a mensagem (linha e motivo, nunca o conteúdo).
-type Barrada = (String, String);
+/// O que não entra: caminho, linha e motivo, nunca o conteúdo.
+pub(crate) struct Barrada {
+    pub(crate) caminho: String,
+    pub(crate) linha: Option<usize>,
+    pub(crate) motivo: String,
+}
+
+impl std::fmt::Display for Barrada {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.linha {
+            Some(l) => write!(f, "{}, linha {l}: {}", self.caminho, self.motivo),
+            None => write!(f, "{}: {}", self.caminho, self.motivo),
+        }
+    }
+}
+
+pub(crate) struct Conflito {
+    pub(crate) caminho: String,
+    pub(crate) motivo: &'static str,
+}
+
+/// O que gravar: um grupo, seus canais e informações.
+pub(crate) struct Lote {
+    /// Identidade: com o caminho de cada entrada, diz o que é atualização.
+    pub(crate) nome: String,
+    pub(crate) grupo: String,
+    pub(crate) canais: Vec<Pasta>,
+    pub(crate) entradas: Vec<Entrada>,
+    /// Já recusadas por quem leu; a gravação acrescenta as suas.
+    pub(crate) barradas: Vec<Barrada>,
+    /// Pasta de onde vêm os bytes das imagens, se houver imagens.
+    pub(crate) imagens: Option<(PathBuf, anexos::ImagensPacote)>,
+}
+
+pub(crate) struct Opcoes<'a> {
+    pub(crate) aplicar: bool,
+    pub(crate) quem_ve: Option<&'a str>,
+    pub(crate) espaco: &'a str,
+    pub(crate) pular_barradas: bool,
+    /// Modo dos livros: confere os textos aqui, não mistura canal alheio, descrição editada é
+    /// conflito e qualquer conflito ou barrada cancela tudo.
+    pub(crate) tudo_ou_nada: bool,
+    /// Só da exportação geral: onde o grupo precisa estar.
+    pub(crate) pai: Option<Option<i64>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Resultado {
+    pub(crate) novas: Vec<String>,
+    pub(crate) atualizadas: Vec<String>,
+    pub(crate) iguais: usize,
+    pub(crate) conflitos: Vec<Conflito>,
+    pub(crate) barradas: Vec<Barrada>,
+    /// Caminhos já importados que não vieram desta vez.
+    pub(crate) sumiram: Vec<String>,
+    pub(crate) gravado: bool,
+    /// Grupo gravado.
+    pub(crate) categoria: Option<i64>,
+}
 
 /// Manifesto, informações, avisos e o que impede importar.
 type Lido = (
@@ -564,7 +624,11 @@ async fn ler_pacote(estado: &Estado, raiz: &Path, exportacao: bool) -> Result<Li
             let (cabecalho, texto, desconhecidas) = match lido {
                 Ok(lido) => lido,
                 Err(m) => {
-                    barradas.push((caminho.clone(), format!("{caminho}: {m}")));
+                    barradas.push(Barrada {
+                        caminho,
+                        linha: None,
+                        motivo: m.to_string(),
+                    });
                     continue;
                 }
             };
@@ -618,11 +682,17 @@ async fn ler_pacote(estado: &Estado, raiz: &Path, exportacao: bool) -> Result<Li
             }
             .medidas();
             if let Some((linha, motivo)) = achado {
-                let m = format!("{caminho}, linha {linha}: {motivo}");
-                barradas.push((caminho, m));
+                barradas.push(Barrada {
+                    caminho,
+                    linha: Some(linha),
+                    motivo: motivo.into(),
+                });
             } else if medidas.is_err() {
-                let m = format!("{caminho}: título longo demais");
-                barradas.push((caminho, m));
+                barradas.push(Barrada {
+                    caminho,
+                    linha: None,
+                    motivo: "título longo demais".into(),
+                });
             } else {
                 entradas.push(Entrada {
                     caminho,
@@ -663,23 +733,176 @@ async fn importar_pacote(
     if espaco == "ia" && quem_ve.is_some() {
         return Err("o espaço IA não tem quem vê: tire o --quem-ve".into());
     }
-    let (manifesto, entradas, avisos, mut barradas, mut imagens) =
+    let (manifesto, entradas, avisos, barradas, imagens) =
         ler_pacote(estado, raiz, exportacao.is_some()).await?;
     let autor = sessao::autor_local(estado).await?;
-    // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
-    // Mesma fila das permissões: o grupo novo nasce com lista, e duas importações não criam em dobro.
     let eu = Autenticado {
         token: String::new(),
         sessao: sessao::sessao_local(autor),
     };
-    let mut m = Mudanca::abrir(estado, &eu).await?;
+    let lote = Lote {
+        nome: manifesto.nome,
+        grupo: manifesto.grupo,
+        canais: manifesto.canais,
+        entradas,
+        barradas,
+        imagens: Some((raiz.to_path_buf(), imagens)),
+    };
+    let opcoes = Opcoes {
+        aplicar,
+        quem_ve,
+        espaco,
+        pular_barradas,
+        tudo_ou_nada: false,
+        pai: exportacao,
+    };
+    let r = gravar(estado, &eu, lote, &opcoes, |r| relatar(r, &avisos)).await?;
+    if !r.barradas.is_empty() && !pular_barradas {
+        return Err("nada foi gravado: há arquivo barrado".into());
+    }
+    if !aplicar {
+        println!("nada foi gravado; repita com --aplicar");
+        return Ok(0);
+    }
+    println!("gravado");
+    r.categoria.ok_or_else(|| "nada foi gravado".into())
+}
+
+fn relatar(r: &Resultado, avisos: &[String]) {
+    println!(
+        "novas: {}; atualizadas: {}; iguais: {}; em conflito: {}; barradas: {}",
+        r.novas.len(),
+        r.atualizadas.len(),
+        r.iguais,
+        r.conflitos.len(),
+        r.barradas.len()
+    );
+    for c in &r.novas {
+        println!("nova: {c}");
+    }
+    for c in &r.atualizadas {
+        println!("atualizada: {c}");
+    }
+    for c in &r.conflitos {
+        println!("conflito: {}: {}", c.caminho, c.motivo);
+    }
+    for c in &r.sumiram {
+        println!("não está mais no pacote (fica como está): {c}");
+    }
+    for a in avisos {
+        println!("aviso: {a}");
+    }
+    for b in &r.barradas {
+        println!("barrada: {b}");
+    }
+}
+
+/// O filtro e os limites que `ler_pacote` aplica, para quem monta as entradas em memória.
+async fn conferir(estado: &Estado, e: &Entrada) -> Result<Option<Barrada>, Falha> {
+    let barrada = |linha, motivo: &str| {
+        Ok(Some(Barrada {
+            caminho: e.caminho.clone(),
+            linha,
+            motivo: motivo.into(),
+        }))
+    };
+    let c = &e.cabecalho;
+    let medidas = Texto {
+        titulo: c.titulo.clone(),
+        conteudo: e.texto.clone(),
+        resumo: String::new(),
+    }
+    .medidas();
+    if medidas.is_err() || e.texto.len() as u64 > TAMANHO {
+        return barrada(None, "título ou texto longo demais");
+    }
+    let descricao = c.descricao.as_deref().unwrap_or_default();
+    if descricao.len() > 160 {
+        return barrada(None, "descrição passa de 160 bytes");
+    }
+    if barrado(estado, &c.titulo).await?.is_some() {
+        return barrada(None, "senha ou chave no título");
+    }
+    if let Some((_, motivo)) = barrado(estado, descricao).await? {
+        return barrada(None, motivo);
+    }
+    match barrado(estado, &e.texto).await? {
+        Some((linha, motivo)) => barrada(Some(linha), motivo),
+        None => Ok(None),
+    }
+}
+
+/// Grava um lote numa transação só, sem ler pasta nem imprimir (imagens à parte). `antes`
+/// recebe o que foi classificado, antes de qualquer escrita; o que volta diz se gravou.
+/// Quem chama já conferiu se `eu` pode escrever no espaço.
+pub(crate) async fn gravar(
+    estado: &Estado,
+    eu: &Autenticado,
+    lote: Lote,
+    opcoes: &Opcoes<'_>,
+    antes: impl FnOnce(&Resultado),
+) -> Result<Resultado, Falha> {
+    let Lote {
+        nome,
+        grupo: nome_grupo,
+        canais: pastas,
+        entradas,
+        mut barradas,
+        imagens,
+    } = lote;
+    let Opcoes {
+        aplicar,
+        quem_ve,
+        espaco,
+        pular_barradas,
+        tudo_ou_nada,
+        pai: exportacao,
+    } = *opcoes;
+    let (raiz, mut imagens) = imagens.unwrap_or_default();
+    let autor = eu.sessao.usuario;
+    let mut conferidas = Vec::new();
+    for e in &entradas {
+        let barrada = if e.canal >= pastas.len() {
+            Some(Barrada {
+                caminho: e.caminho.clone(),
+                linha: None,
+                motivo: "canal inexistente no lote".into(),
+            })
+        } else if tudo_ou_nada {
+            conferir(estado, e).await?
+        } else {
+            None
+        };
+        match barrada {
+            Some(b) => barradas.push(b),
+            None => conferidas.push(e),
+        }
+    }
+    if tudo_ou_nada {
+        for n in [&nome_grupo]
+            .into_iter()
+            .chain(pastas.iter().map(|c| &c.nome))
+        {
+            canais::validar(n, None)?;
+            if barrado(estado, n).await?.is_some() {
+                return Err("há uma senha ou chave num nome".into());
+            }
+        }
+    }
+    // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
+    // Mesma fila das permissões: o grupo novo nasce com lista, e duas importações não criam em dobro.
+    let mut m = Mudanca::abrir(estado, eu).await?;
     // De novo, na transação que grava. A emergência alcança tudo; o que pode ter mudado é ela.
     let ativo: bool = sqlx::query_scalar("SELECT ativo FROM usuarios WHERE id = $1 FOR SHARE")
         .bind(autor)
         .fetch_one(&mut *m.tx)
         .await?;
     if !ativo {
-        return Err("a conta de emergência foi desativada".into());
+        return Err(if eu.sessao.emergencia {
+            "a conta de emergência foi desativada".into()
+        } else {
+            "a conta foi desativada".into()
+        });
     }
 
     let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
@@ -687,7 +910,7 @@ async fn importar_pacote(
         "SELECT id, quem_ve(id, NULL), arquivada_em IS NOT NULL, pai_id FROM categorias
          WHERE espaco = $2 AND apagada_em IS NULL AND lower(nome) = lower($1)",
     )
-    .bind(&manifesto.grupo)
+    .bind(&nome_grupo)
     .bind(espaco)
     .fetch_optional(&mut *m.tx)
     .await?;
@@ -712,7 +935,7 @@ async fn importar_pacote(
          JOIN canais c ON c.id = d.canal_id JOIN categorias g ON g.id = c.categoria_id
          WHERE o.pacote = $1 AND g.espaco <> $2 AND g.apagada_em IS NULL)",
     )
-    .bind(&manifesto.nome)
+    .bind(&nome)
     .bind(espaco)
     .fetch_one(&mut *m.tx)
     .await?;
@@ -732,7 +955,7 @@ async fn importar_pacote(
          LEFT JOIN origens o ON o.documento_id = a.documento_id AND o.pacote = $1
          WHERE a.id = ANY($2) FOR UPDATE OF a",
     )
-    .bind(&manifesto.nome)
+    .bind(&nome)
     .bind(imagens.keys().collect::<Vec<_>>())
     .fetch_all(&mut *m.tx)
     .await?;
@@ -751,23 +974,74 @@ async fn importar_pacote(
         }
     }
 
+    let mut r = Resultado::default();
+    // Modo livro: canal que já existe só serve se veio deste mesmo lote.
+    if tudo_ou_nada && let Some((categoria, ..)) = &grupo {
+        for c in &pastas {
+            let alheio: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM canais c WHERE c.categoria_id = $1
+                   AND lower(c.nome) = lower($2)
+                   AND (c.arquivado_em IS NOT NULL OR NOT EXISTS (SELECT FROM origens o
+                     JOIN documentos d ON d.id = o.documento_id
+                     WHERE d.canal_id = c.id AND o.pacote = $3)))",
+            )
+            .bind(categoria)
+            .bind(&c.nome)
+            .bind(&nome)
+            .fetch_one(&mut *m.tx)
+            .await?;
+            if alheio {
+                r.conflitos.push(Conflito {
+                    caminho: c.pasta.clone(),
+                    motivo: "já existe um canal com esse nome que não é desta importação",
+                });
+            }
+        }
+    }
+
+    // Modo livro: o que já veio deste lote fica onde está; outro destino dividiria o livro.
+    if tudo_ou_nada {
+        let origens: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT o.caminho, c.categoria_id, c.nome FROM origens o
+             JOIN documentos d ON d.id = o.documento_id JOIN canais c ON c.id = d.canal_id
+             WHERE o.pacote = $1 AND NOT canal_apagado(c.id) ORDER BY o.caminho",
+        )
+        .bind(&nome)
+        .fetch_all(&mut *m.tx)
+        .await?;
+        for (caminho, categoria, canal) in origens {
+            let destino = conferidas.iter().find(|e| e.caminho == caminho);
+            let mesmo = |c: &Pasta| c.nome.to_lowercase() == canal.to_lowercase();
+            let fica = grupo.as_ref().is_some_and(|g| g.0 == categoria)
+                && match destino {
+                    Some(e) => mesmo(&pastas[e.canal]),
+                    None => pastas.iter().any(mesmo),
+                };
+            if !fica {
+                r.conflitos.push(Conflito {
+                    caminho,
+                    motivo: "já importada em outro canal",
+                });
+            }
+        }
+    }
+
     let rotulos = rotulos(estado).await?;
     let mut novas = Vec::new();
     let (mut atualizadas, mut so_origem) = (Vec::new(), Vec::new());
-    let (mut iguais, mut conflitos) = (0, Vec::new());
     let mut descritas = Vec::new();
-    for e in &entradas {
-        let origem: Option<(i64, String, Option<String>)> = sqlx::query_as(
+    for &e in &conferidas {
+        let origem: Option<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
             // Página de grupo apagado não conta: entra de novo.
-            "SELECT o.documento_id, o.hash, o.revisar_em FROM origens o
+            "SELECT o.documento_id, o.hash, o.revisar_em, o.descricao FROM origens o
              JOIN documentos d ON d.id = o.documento_id
              WHERE o.pacote = $1 AND o.caminho = $2 AND NOT canal_apagado(d.canal_id)",
         )
-        .bind(&manifesto.nome)
+        .bind(&nome)
         .bind(&e.caminho)
         .fetch_optional(&mut *m.tx)
         .await?;
-        let Some((documento, hash_antes, revisar_antes)) = origem else {
+        let Some((documento, hash_antes, revisar_antes, importada)) = origem else {
             novas.push(e);
             continue;
         };
@@ -791,11 +1065,19 @@ async fn importar_pacote(
         };
         let aqui = formato::resumo(&d.titulo, &d.tipo, &redigir(&d.conteudo, &rotulos));
         let la = formato::resumo(&e.cabecalho.titulo, &e.cabecalho.tipo, &e.texto);
+        let mut conflito = |motivo| {
+            r.conflitos.push(Conflito {
+                caminho: e.caminho.clone(),
+                motivo,
+            });
+        };
         if arquivado {
-            conflitos.push(format!("{}: arquivada no Lastro", e.caminho));
+            conflito("arquivada no Lastro");
+        } else if tudo_ou_nada && descricao != e.cabecalho.descricao && descricao != importada {
+            conflito("descrição editada no Lastro");
         } else if aqui == la {
             if descricao == e.cabecalho.descricao {
-                iguais += 1;
+                r.iguais += 1;
             } else {
                 descritas.push((e, d.id));
             }
@@ -803,16 +1085,16 @@ async fn importar_pacote(
                 so_origem.push((e, d.id, la));
             }
         } else if aqui != hash_antes {
-            conflitos.push(format!("{}: editada no Lastro", e.caminho));
+            conflito("editada no Lastro");
         } else if d.conteudo.contains("{{secret:") {
             // Gravar o texto do pacote apagaria a referência ao cofre.
-            conflitos.push(format!(
-                "{}: tem senha no cofre, edite pela tela",
-                e.caminho
-            ));
+            conflito("tem senha no cofre, edite pela tela");
         } else if d.tipo != e.cabecalho.tipo {
-            let m = format!("{}: o tipo de uma informação não muda", e.caminho);
-            barradas.push((e.caminho.clone(), m));
+            barradas.push(Barrada {
+                caminho: e.caminho.clone(),
+                linha: None,
+                motivo: "o tipo de uma informação não muda".into(),
+            });
         } else {
             atualizadas.push((e, d, la));
         }
@@ -820,87 +1102,61 @@ async fn importar_pacote(
     let no_pacote: HashSet<&str> = entradas
         .iter()
         .map(|e| e.caminho.as_str())
-        .chain(barradas.iter().map(|b| b.0.as_str()))
+        .chain(barradas.iter().map(|b| b.caminho.as_str()))
         .collect();
     let conhecidas: Vec<String> =
         sqlx::query_scalar("SELECT caminho FROM origens WHERE pacote = $1 ORDER BY caminho")
-            .bind(&manifesto.nome)
+            .bind(&nome)
             .fetch_all(&mut *m.tx)
             .await?;
-    let sumiram: Vec<&String> = conhecidas
+    r.sumiram = conhecidas
         .iter()
         .filter(|c| !no_pacote.contains(c.as_str()))
+        .cloned()
         .collect();
-
-    println!(
-        "novas: {}; atualizadas: {}; iguais: {iguais}; em conflito: {}; barradas: {}",
-        novas.len(),
-        atualizadas.len() + descritas.len(),
-        conflitos.len(),
-        barradas.len()
-    );
-    for e in &novas {
-        println!("nova: {}", e.caminho);
-    }
-    for e in atualizadas
+    r.novas = novas.iter().map(|e| e.caminho.clone()).collect();
+    r.atualizadas = atualizadas
         .iter()
         .map(|a| a.0)
         .chain(descritas.iter().map(|d| d.0))
-    {
-        println!("atualizada: {}", e.caminho);
-    }
-    for c in &conflitos {
-        println!("conflito: {c}");
-    }
-    for c in sumiram {
-        println!("não está mais no pacote (fica como está): {c}");
-    }
-    for a in &avisos {
-        println!("aviso: {a}");
-    }
-    for (_, b) in &barradas {
-        println!("barrada: {b}");
-    }
-    if !barradas.is_empty() {
-        if aplicar {
-            sessao::auditar(
-                estado,
-                Some(autor),
-                "texto.barrado",
-                // Sem nome de pacote nem de grupo: o id é o que decide quem vê o evento.
-                json!({ "origem": "pacote", "arquivos": barradas.len(),
+        .map(|e| e.caminho.clone())
+        .collect();
+    r.barradas = barradas;
+    antes(&r);
+    if aplicar && !r.barradas.is_empty() {
+        sessao::auditar(
+            estado,
+            Some(autor),
+            "texto.barrado",
+            // Sem nome de pacote nem de grupo: o id é o que decide quem vê o evento.
+            json!({ "origem": "pacote", "arquivos": r.barradas.len(),
                     "grupo_id": grupo.as_ref().map(|g| g.0) }),
-            )
-            .await?;
-        }
-        if !pular_barradas {
-            return Err("nada foi gravado: há arquivo barrado".into());
-        }
+        )
+        .await?;
     }
-    if !aplicar {
-        println!("nada foi gravado; repita com --aplicar");
-        return Ok(0);
+    let barra = !r.barradas.is_empty() && (tudo_ou_nada || !pular_barradas);
+    // Sair sem `commit` desfaz a transação.
+    if !aplicar || barra || (tudo_ou_nada && !r.conflitos.is_empty()) {
+        return Ok(r);
     }
 
     let categoria = match grupo {
         Some((id, ..)) => id,
         None if let Some(Some(pai)) = exportacao => {
-            canais::validar(&manifesto.grupo, None)?;
-            canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, espaco, Some(pai))
-                .await?
+            canais::validar(&nome_grupo, None)?;
+            canais::inserir_categoria(&mut m.tx, &nome_grupo, 0, autor, espaco, Some(pai)).await?
         }
         // Como na tela: grupo da IA não tem lista.
         None if espaco == "ia" => {
-            canais::validar(&manifesto.grupo, None)?;
-            canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, espaco, None).await?
+            canais::validar(&nome_grupo, None)?;
+            canais::inserir_categoria(&mut m.tx, &nome_grupo, 0, autor, espaco, None).await?
         }
         None => {
             let quem = quem_ve
                 .ok_or("grupo novo: diga quem vê com --quem-ve todos ou --quem-ve \"<grupo>\"")?;
-            canais::validar(&manifesto.grupo, quem)?;
+            canais::validar(&nome_grupo, quem)?;
             let id =
-                canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, "humano", None)
-                    .await?;
+                canais::inserir_categoria(&mut m.tx, &nome_grupo, 0, autor, "humano", None).await?;
             canais::grupo_novo(estado, &mut m, id, quem).await?;
             id
         }
@@ -910,7 +1166,7 @@ async fn importar_pacote(
         && so_origem.is_empty()
         && descritas.is_empty());
     let mut destinos = Vec::new();
-    for (ordem, c) in (0..).zip(&manifesto.canais) {
+    for (ordem, c) in (0..).zip(&pastas) {
         let existente: Option<(i64, bool)> = sqlx::query_as(
             "SELECT id, arquivado_em IS NOT NULL FROM canais WHERE categoria_id = $1 AND lower(nome) = lower($2)",
         )
@@ -921,13 +1177,7 @@ async fn importar_pacote(
         // 0: canal arquivado sem informação nova; ninguém usa este destino.
         destinos.push(match existente {
             Some((id, false)) => id,
-            Some(_)
-                if !novas
-                    .iter()
-                    .any(|e| manifesto.canais[e.canal].pasta == c.pasta) =>
-            {
-                0
-            }
+            Some(_) if !novas.iter().any(|e| pastas[e.canal].pasta == c.pasta) => 0,
             Some(_) => return Err(format!("{}: o canal está arquivado", c.pasta).into()),
             None => {
                 mudou = true;
@@ -935,14 +1185,14 @@ async fn importar_pacote(
             }
         });
     }
-    let resumo = format!("Importado do pacote {}", manifesto.nome);
+    let resumo = format!("Importado do pacote {nome}");
     let texto = |e: &Entrada| Texto {
         titulo: e.cabecalho.titulo.clone(),
         conteudo: e.texto.clone(),
         resumo: resumo.clone(),
     };
     for e in &novas {
-        anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
+        anexos::importar(&mut m.tx, &raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         let id = documentos::inserir(
             &mut m.tx,
             destinos[e.canal],
@@ -955,19 +1205,18 @@ async fn importar_pacote(
         let hash = formato::resumo(&e.cabecalho.titulo, &e.cabecalho.tipo, &e.texto);
         guardar_origem(
             &mut m.tx,
-            &manifesto.nome,
+            &nome,
             &e.caminho,
             id,
-            &hash,
-            e.cabecalho.revisar_em.as_deref(),
+            (&hash, e.cabecalho.revisar_em.as_deref()),
         )
         .await?;
     }
     for (e, d, hash) in &atualizadas {
-        anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
+        anexos::importar(&mut m.tx, &raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         let linhas = documentos::contagem(&d.conteudo, &e.texto).await?;
         documentos::gravar(&mut m.tx, d.id, d.numero, autor, &texto(e), linhas, None).await?;
-        if exportacao.is_some() && espaco == "ia" {
+        if (exportacao.is_some() || tudo_ou_nada) && espaco == "ia" {
             sqlx::query("UPDATE documentos SET estado_revisao = 'nao_revisado' WHERE id = $1")
                 .bind(d.id)
                 .execute(&mut *m.tx)
@@ -977,40 +1226,38 @@ async fn importar_pacote(
         descrever(&mut m.tx, d.id, e.cabecalho.descricao.as_deref()).await?;
         guardar_origem(
             &mut m.tx,
-            &manifesto.nome,
+            &nome,
             &e.caminho,
             d.id,
-            hash,
-            e.cabecalho.revisar_em.as_deref(),
+            (hash, e.cabecalho.revisar_em.as_deref()),
         )
         .await?;
     }
     for (e, id) in &descritas {
         descrever(&mut m.tx, *id, e.cabecalho.descricao.as_deref()).await?;
+        sqlx::query("UPDATE origens SET descricao = $3 WHERE pacote = $1 AND documento_id = $2")
+            .bind(&nome)
+            .bind(*id)
+            .bind(e.cabecalho.descricao.as_deref())
+            .execute(&mut *m.tx)
+            .await?;
     }
     for (e, id, hash) in &so_origem {
         guardar_origem(
             &mut m.tx,
-            &manifesto.nome,
+            &nome,
             &e.caminho,
             *id,
-            hash,
-            e.cabecalho.revisar_em.as_deref(),
+            (hash, e.cabecalho.revisar_em.as_deref()),
         )
         .await?;
     }
     if mudou {
-        let detalhes = json!({ "grupo": manifesto.grupo, "grupo_id": categoria, "novas": novas.len(), "atualizadas": atualizadas.len() + descritas.len(), "conflitos": conflitos.len() });
-        auditar(
-            &mut m.tx,
-            autor,
-            "pacote.importado",
-            &manifesto.nome,
-            detalhes,
-        )
-        .await?;
+        let detalhes = json!({ "grupo": nome_grupo, "grupo_id": categoria, "novas": novas.len(), "atualizadas": r.atualizadas.len(), "conflitos": r.conflitos.len() });
+        auditar(&mut m.tx, autor, "pacote.importado", &nome, detalhes).await?;
     }
     m.tx.commit().await?;
-    println!("gravado");
-    Ok(categoria)
+    r.gravado = true;
+    r.categoria = Some(categoria);
+    Ok(r)
 }

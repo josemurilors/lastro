@@ -63,7 +63,7 @@ services:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 10s
       timeout: 3s
-    networks: [edge, internal, modelo]
+    networks: [edge, internal, modelo, conversor]
 
   migrar:
     <<: *api
@@ -147,6 +147,29 @@ services:
     tmpfs: [/tmp]
     networks: [modelo]
 
+  # Importar livros (docs/importar-livros.md). Lê arquivo de estranho: sem segredo, volume,
+  # porta publicada ou saída, e só a API o alcança.
+  conversor:
+    <<: *endurecido
+    profiles: [livros]
+    build:
+      context: .
+      target: conversor
+    image: ${LASTRO_CONVERSOR_IMAGEM:-lastro-conversor:0.1.0}
+    restart: unless-stopped
+    init: true
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 64
+    environment:
+      LIVRO_MAX_MB: ${LIVRO_MAX_MB:-100}
+    tmpfs: ["/tmp:size=256m"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 3s
+    networks: [conversor]
+
   # Fase 2: ai-worker só em ai_egress, nunca em internal.
 
 networks:
@@ -154,6 +177,8 @@ networks:
   internal:
     internal: true
   modelo:
+    internal: true
+  conversor:
     internal: true
   # ai_egress:
 
