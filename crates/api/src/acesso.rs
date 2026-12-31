@@ -51,11 +51,13 @@ impl Visao {
                ARRAY(SELECT k.id FROM canais k JOIN categorias x ON x.id = k.categoria_id
                      WHERE x.espaco = 'ia') AS canais_ia,
                ARRAY(SELECT id FROM categorias WHERE espaco = 'ia') AS categorias_ia
-             FROM usuarios u WHERE u.id = $1",
+             FROM usuarios u WHERE u.id = $1 AND ($2::bigint IS NULL OR token_vigente($2, u.id))",
         )
         .bind(sessao.usuario)
-        .fetch_one(conexao)
-        .await?;
+        .bind(sessao.token_id)
+        .fetch_optional(conexao)
+        .await?
+        .ok_or(Erro::NaoAutenticado)?;
         if let Some(escopos) = &sessao.escopos {
             visao.limitar(escopos);
         }

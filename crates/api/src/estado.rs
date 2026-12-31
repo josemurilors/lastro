@@ -13,6 +13,7 @@ use crate::{
     identidade::{Endereco, Modo},
     ldap::Diretorio,
     sessao::Sessao,
+    vetores::Modelo,
 };
 
 /// Conta local única. `hash` é uma string PHC Argon2id.
@@ -35,6 +36,8 @@ pub struct Config {
     pub endereco: Endereco,
     /// Código de instalação, pedido no primeiro acesso fora de loopback.
     pub codigo: Option<String>,
+    /// `None`: memória só por texto.
+    pub modelo: Option<Modelo>,
 }
 
 pub struct Estado {

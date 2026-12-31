@@ -50,6 +50,10 @@ services:
       LDAP_CONTA_DN: ${LDAP_CONTA_DN:-}
       LDAP_GRUPO_ACESSO: ${LDAP_GRUPO_ACESSO:-}
       LDAP_GRUPO_ADMIN: ${LDAP_GRUPO_ADMIN:-}
+      # Vazio: memória só por texto. Com o perfil `vetores`: http://modelo:11434
+      MEMORIA_MODELO_URL: ${MEMORIA_MODELO_URL:-}
+      MEMORIA_MODELO: ${MEMORIA_MODELO:-}
+      MEMORIA_MODELO_THREADS: ${MEMORIA_MODELO_THREADS:-}
     depends_on:
       migrar:
         condition: service_completed_successfully
@@ -59,7 +63,7 @@ services:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 10s
       timeout: 3s
-    networks: [edge, internal]
+    networks: [edge, internal, modelo]
 
   migrar:
     <<: *api
@@ -122,11 +126,34 @@ services:
       retries: 10
     networks: [internal]
 
+  # Vetores da memória (infra/baixar-modelo.sh baixa o modelo). Sem porta, saída ou segredo.
+  modelo:
+    <<: *endurecido
+    profiles: [vetores]
+    image: ollama/ollama:0.40.22
+    restart: unless-stopped
+    # root sem nenhuma capacidade: é o dono do volume.
+    environment:
+      HOME: /tmp
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_MODELS: /modelos
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NOHISTORY: "1"
+      # Sem depuração, o registro tem só método, rota, status e tempo.
+      OLLAMA_DEBUG: "0"
+      OLLAMA_DEBUG_LOG_REQUESTS: "false"
+    volumes:
+      - modelos:/modelos
+    tmpfs: [/tmp]
+    networks: [modelo]
+
   # Fase 2: ai-worker só em ai_egress, nunca em internal.
 
 networks:
   edge:
   internal:
+    internal: true
+  modelo:
     internal: true
   # ai_egress:
 
@@ -136,6 +163,7 @@ volumes:
   bao_auditoria:
   caddy_dados:
   caddy_config:
+  modelos:
 
 secrets:
   senha_postgres: { file: ./segredos/senha_postgres }

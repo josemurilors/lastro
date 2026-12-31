@@ -11,7 +11,7 @@ use argon2::{
 };
 use axum::{
     Json,
-    extract::{FromRequestParts, MatchedPath, Path, State},
+    extract::{FromRequestParts, Path, State},
     http::{HeaderMap, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -22,9 +22,7 @@ use crate::{
     acesso::Visao,
     erro::{Corpo, Erro},
     estado::{ContaLocal, Estado},
-    identidade::{
-        ApiTokenProvider, AuthProvider, Fonte, Identidade, LdapAuthProvider, LocalAuthProvider,
-    },
+    identidade::{AuthProvider, Fonte, Identidade, LdapAuthProvider, LocalAuthProvider},
 };
 
 const DURACAO: Duration = Duration::from_secs(8 * 3600);
@@ -46,6 +44,7 @@ pub struct Sessao {
     pub csrf: String,
     /// Token de pessoa: o teto do que ele pode. A `Visao` aplica.
     pub escopos: Option<Vec<String>>,
+    pub token_id: Option<i64>,
     /// Identifica a sessão na lista; não serve para entrar.
     id: String,
     aparelho: String,
@@ -76,6 +75,7 @@ impl Sessao {
 
     /// Sessão de um pedido só: sem cookie, sem CSRF e nunca confirmada.
     pub(crate) fn de_token(
+        token_id: i64,
         usuario: i64,
         login: String,
         nome: String,
@@ -91,6 +91,7 @@ impl Sessao {
             grupos: Vec::new(),
             csrf: String::new(),
             escopos,
+            token_id: Some(token_id),
             id: String::new(),
             aparelho: String::new(),
             entrou: 0,
@@ -188,25 +189,8 @@ impl FromRequestParts<Arc<Estado>> for Autenticado {
     type Rejection = Erro;
 
     async fn from_request_parts(partes: &mut Parts, estado: &Arc<Estado>) -> Result<Self, Erro> {
-        // O token só vem no cabeçalho, nunca no endereço; com ele, o cookie não conta.
-        let portador = partes
-            .headers
-            .get(header::AUTHORIZATION)
-            .map(|v| v.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")));
-        let (token, sessao) = match portador {
-            Some(portador) => {
-                let rota = partes.extensions.get::<MatchedPath>();
-                let rota = rota.and_then(|r| r.as_str().strip_prefix("/api"));
-                let sessao = ApiTokenProvider
-                    .autenticar(
-                        estado,
-                        portador.ok_or(Erro::NaoAutenticado)?,
-                        partes.method.as_str(),
-                        rota.unwrap_or_default(),
-                    )
-                    .await?;
-                (String::new(), sessao)
-            }
+        let (token, sessao) = match partes.extensions.get::<Sessao>() {
+            Some(sessao) => (String::new(), sessao.clone()),
             None => {
                 let token = token_do_cookie(estado, &partes.headers).ok_or(Erro::NaoAutenticado)?;
                 let sessao = estado.sessoes.lock().unwrap().get_mut(&token).map(|s| {
@@ -347,6 +331,24 @@ fn impressao(conta: &ContaLocal) -> String {
     format!("{}\n{}", conta.login, conta.hash)
 }
 
+/// Registra o arquivo na primeira subida e revoga se a impressão mudar depois.
+pub(crate) async fn conferir_arquivo_local(
+    pool: &sqlx::PgPool,
+    conta: &ContaLocal,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    crate::fila::exclusiva(&mut tx).await?;
+    sqlx::query(
+        "INSERT INTO arquivo_conta_local AS a (impressao) VALUES (sha256(convert_to($1, 'UTF8')))
+         ON CONFLICT (unica) DO UPDATE SET impressao = excluded.impressao
+         WHERE a.impressao IS DISTINCT FROM excluded.impressao",
+    )
+    .bind(impressao(conta))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 /// Hash que vale agora: o trocado pelo painel, se foi sobre o arquivo atual, senão o do arquivo.
 /// Erro do banco sobe: cair para o arquivo ressuscitaria a senha antiga.
 pub(crate) async fn hash_vigente(estado: &Estado, conta: &ContaLocal) -> Result<String, Erro> {
@@ -440,6 +442,7 @@ pub(crate) async fn abrir(
         grupos,
         csrf: aleatorio(),
         escopos: None,
+        token_id: None,
         id: aleatorio()[..16].to_string(),
         aparelho: cabecalhos
             .get(header::USER_AGENT)
@@ -562,6 +565,7 @@ pub(crate) fn sessao_local(usuario: i64) -> Sessao {
         grupos: Vec::new(),
         csrf: String::new(),
         escopos: None,
+        token_id: None,
         id: String::new(),
         aparelho: String::new(),
         entrou: 0,
@@ -673,6 +677,8 @@ pub async fn trocar_senha(
         .map_err(|e| Erro::Interno(e.to_string()))?
         .map_err(Erro::Interno)?;
     let mut tx = estado.cfg.pool.begin().await?;
+    crate::fila::exclusiva(&mut tx).await?;
+    crate::fila::definir_ator(&mut tx, eu.sessao.usuario).await?;
     // Só grava por cima da senha que acabou de ser conferida: duas trocas juntas não passam as duas.
     let gravar = match conta {
         Some(conta) => sqlx::query(

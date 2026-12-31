@@ -1474,6 +1474,7 @@ mod conferencia {
             )
             .unwrap(),
             codigo: None,
+            modelo: None,
         }));
         let outro = Cliente {
             app: crate::app(estado, &dir),
@@ -1997,4 +1998,49 @@ mod conferencia {
         let (status, v) = pedir(&ana, "PUT", &format!("/segredos/{s}/reveladores"), corpo).await;
         assert_eq!(status, 503, "{v}");
     }
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn revisao_nao_sai_se_o_documento_muda_enquanto_a_consulta_espera() {
+    let a = ambiente().await;
+    let admin = Cliente::local(&a).await;
+    assert_eq!(admin.confirmar(SENHA_LOCAL).await, 204);
+    let ana = Cliente::ad(&a, "ana").await;
+    let doc = ana.doc("Histórico reservado", "Corpo reservado").await;
+    let (_, destino) = grupo(&admin, "Destino reservado", Some("outros")).await;
+
+    let mut tx = a.raiz.begin().await.unwrap();
+    sqlx::query("LOCK TABLE revisoes IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let rota = format!("/documentos/{doc}/revisoes/1");
+    let leitura = tokio::spawn(async move { ana.pedir("GET", &rota, None).await.0 });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let esperou: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                   AND usename = 'lastro_app' AND wait_event_type = 'Lock'
+                   AND query LIKE '%FROM revisoes r JOIN usuarios%')",
+            )
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+            if esperou {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a leitura deve esperar a trava das revisões");
+    sqlx::query("UPDATE documentos SET canal_id = $2 WHERE id = $1")
+        .bind(doc)
+        .bind(destino)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(leitura.await.unwrap(), 404);
 }

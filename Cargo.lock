@@ -1099,6 +1099,7 @@ dependencies = [
  "lastro-vault",
  "ldap3",
  "pulldown-cmark",
+ "reqwest",
  "rpassword",
  "rustls",
  "rustls-native-certs",

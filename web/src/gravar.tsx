@@ -16,7 +16,7 @@ export const PODERES: Record<string, string> = {
 
 type Efeito = { usuario: number; pessoa: string; tipo: 'canal' | 'grupo' | 'poder' | 'segredo'; alvo: string; nome: string; nivel: number }
 type Alcance = { tipo: 'canal' | 'grupo' | 'segredo' | 'papel'; nome: string; nivel: number }
-type Previa = { previa: string; ganha: Efeito[]; perde: Efeito[]; ocultos: boolean; alcanca?: Alcance[] }
+type Previa = { previa: string; ganha: Efeito[]; perde: Efeito[]; ocultos: boolean; ia_retirados?: number; alcanca?: Alcance[] }
 
 const alcanca = (a: Alcance) =>
   a.tipo === 'papel' ? `o que pode quem é ${a.nome}`
@@ -78,6 +78,7 @@ export function useGravar(nota?: string, para = 'mudar quem acessa') {
                 {previa.alcanca.length ? <ul>{previa.alcanca.map((a) => <li key={a.tipo + a.nome}>{alcanca(a)}</li>)}</ul> : <p>Nada por enquanto.</p>}
               </>
             )}
+            {!!previa.ia_retirados && <p>A liberação para as IAs cai nos canais que perderem leitores.</p>}
             {nota && <p>{nota}</p>}
             {previa.ocultos && <p>Há efeitos em lugares que você não vê.</p>}
             <div className="acoes">

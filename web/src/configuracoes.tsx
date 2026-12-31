@@ -43,10 +43,11 @@ function Ia() {
         <input type="checkbox" checked={dados.le_humanos} disabled={ocupado} onChange={(e) => mudar({ le_humanos: e.target.checked })} />
         Permitir que a IA leia o espaço Humanos
       </label>
+      <p className="discreto">Ao liberar um canal, quem usa uma IA com token pode ler o canal por ela.</p>
       {dados.le_humanos && (
         <>
           <p className="discreto" role="status">
-            {dados.paginas} {dados.paginas === 1 ? 'página visível' : 'páginas visíveis'} para a IA. Senha nunca vai.
+            {dados.paginas} {dados.paginas === 1 ? 'página visível' : 'páginas visíveis'} para a IA. Senhas protegidas são ocultadas no texto.
           </p>
           {!!dados.restritos.length && (
             <details>

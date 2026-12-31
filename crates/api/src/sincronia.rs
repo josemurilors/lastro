@@ -53,44 +53,46 @@ pub async fn sincronizar(estado: &Estado) -> Result<(), String> {
         .iter()
         .filter(|(_, p)| p.is_none_or(|p| !p.ativo))
     {
-        fila::definir_ativo(pool, *id, false, motivo)
-            .await
-            .map_err(banco)?;
+        if let Err(e) = fila::definir_ativo(pool, *id, false, motivo).await {
+            eprintln!("usuário {id} não desativado: {e}");
+            continue;
+        }
         derrubar(estado, *id);
     }
     for (id, pessoa) in &conferidas {
         let Some(p) = pessoa.filter(|p| p.ativo) else {
             continue;
         };
-        let atualizar = atualizar(pool, *id, p).await;
-        let reativar = fila::definir_ativo(pool, *id, true, motivo).await;
-        // Uma conta com problema não impede as outras.
-        if let Err(e) = atualizar.and(reativar) {
-            eprintln!("usuário {id} não atualizado: {e}");
+        let perdeu_acesso = !contem(&p.grupos, &estado.cfg.grupo_acesso);
+        if perdeu_acesso {
+            derrubar(estado, *id);
         }
-        if !contem(&p.grupos, &estado.cfg.grupo_acesso)
-            && let Err(e) = revogar(pool, *id).await
-        {
-            eprintln!("tokens do usuário {id} não revogados: {e}");
+        if let Err(e) = atualizar(pool, *id, p, perdeu_acesso, motivo).await {
+            eprintln!("usuário {id} não atualizado: {e}");
+            continue;
         }
         atualizar_grupos(estado, *id, &p.grupos);
     }
     Ok(())
 }
 
-async fn revogar(pool: &sqlx::PgPool, id: i64) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE tokens SET revogado_em = now() WHERE usuario_id = $1 AND revogado_em IS NULL",
-    )
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-async fn atualizar(pool: &sqlx::PgPool, id: i64, p: &Pessoa) -> Result<(), sqlx::Error> {
+async fn atualizar(
+    pool: &sqlx::PgPool,
+    id: i64,
+    p: &Pessoa,
+    perdeu_acesso: bool,
+    motivo: &str,
+) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    fila::entre_mudancas(&mut tx).await?;
+    fila::exclusiva(&mut tx).await?;
+    if perdeu_acesso {
+        sqlx::query(
+            "UPDATE tokens SET revogado_em = now() WHERE usuario_id = $1 AND revogado_em IS NULL",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(
         "UPDATE usuarios SET login = $2, nome = $3, grupos_ad = $4::uuid[], conferido_em = now()
          WHERE id = $1",
@@ -101,5 +103,10 @@ async fn atualizar(pool: &sqlx::PgPool, id: i64, p: &Pessoa) -> Result<(), sqlx:
     .bind(&p.grupos_guid)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("SELECT definir_usuario_ativo($1, true, $2)")
+        .bind(id)
+        .bind(motivo)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await
 }

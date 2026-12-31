@@ -1,12 +1,15 @@
 //! Tokens, identidades de IA e as duas chaves de Configurações › IA (docs/identidade.md). Todas as
 //! rotas daqui são só de quem entrou pela tela: nenhum token as alcança.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use axum::{
     Json,
-    extract::{Path, State},
-    http::StatusCode,
+    body::{Body, to_bytes},
+    extract::{MatchedPath, Path, Request, State},
+    http::{StatusCode, header},
+    middleware::Next,
+    response::Response,
 };
 use lastro_core::pacote::resumo;
 use serde::Deserialize;
@@ -17,7 +20,8 @@ use crate::{
     erro::{Corpo, Erro},
     estado::Estado,
     fila::{Mudanca, auditar},
-    sessao::{Autenticado, aleatorio},
+    identidade::ApiTokenProvider,
+    sessao::{Autenticado, Sessao, aleatorio},
 };
 
 /// O que o banco guarda no lugar do token.
@@ -155,9 +159,8 @@ pub async fn criar(
     .bind(dias)
     .fetch_one(&mut *m.tx)
     .await?;
-    let detalhes = json!({ "token": nome, "escopos": escopos, "ia": de_ia, "dias": dias });
-    m.fechar("token.criado", format!("token:{id}"), detalhes)
-        .await?;
+    m.conferir_travas().await?;
+    m.tx.commit().await?;
     // A única vez em que o token aparece.
     Ok((
         StatusCode::CREATED,
@@ -171,11 +174,11 @@ pub async fn revogar(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, Erro> {
     let mut m = Mudanca::abrir(&estado, &eu).await?;
-    let nome: String = sqlx::query_scalar(
+    let _: i64 = sqlx::query_scalar(
         "UPDATE tokens t SET revogado_em = now() FROM usuarios u
          WHERE t.id = $1 AND u.id = t.usuario_id AND t.revogado_em IS NULL
            AND (t.usuario_id = $2 OR $3 AND u.ia)
-         RETURNING t.nome",
+         RETURNING t.id",
     )
     .bind(id)
     .bind(m.ator.usuario)
@@ -183,12 +186,8 @@ pub async fn revogar(
     .fetch_optional(&mut *m.tx)
     .await?
     .ok_or(Erro::NaoEncontrado)?;
-    m.fechar(
-        "token.revogado",
-        format!("token:{id}"),
-        json!({ "token": nome }),
-    )
-    .await?;
+    m.conferir_travas().await?;
+    m.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -256,17 +255,17 @@ pub async fn mudar_chaves(
         .execute(&mut *m.tx)
         .await?;
     // O que outra pessoa marcou em canal que esta não gerencia fica como está.
-    sqlx::query("DELETE FROM ia_canais WHERE canal_id = ANY($1)")
+    sqlx::query("DELETE FROM ia_canais WHERE canal_id = ANY($1) AND NOT (canal_id = ANY($2))")
         .bind(&m.ator.gerencia)
-        .execute(&mut *m.tx)
-        .await?;
-    sqlx::query("INSERT INTO ia_canais (canal_id) SELECT DISTINCT unnest($1::bigint[])")
         .bind(&c.canais)
         .execute(&mut *m.tx)
         .await?;
-    let detalhes =
-        json!({ "le_humanos": c.le_humanos, "escreve": c.escreve, "canais": c.canais.len() });
-    m.fechar("ia.chaves", "ia:chaves".into(), detalhes).await?;
+    sqlx::query("INSERT INTO ia_canais (canal_id) SELECT DISTINCT unnest($1::bigint[]) ON CONFLICT DO NOTHING")
+        .bind(&c.canais)
+        .execute(&mut *m.tx)
+        .await?;
+    m.conferir_travas().await?;
+    m.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -396,4 +395,188 @@ pub async fn arquivar(
     .await?;
     m.tx.commit().await?;
     Ok(Json(feito))
+}
+
+/// Aplica a decisão de Bearer antes de executar qualquer rota da API.
+pub async fn porta(
+    State(estado): State<Arc<Estado>>,
+    mut pedido: Request,
+    proximo: Next,
+) -> Result<Response, Erro> {
+    let Some(portador) = pedido.headers().get(header::AUTHORIZATION) else {
+        return Ok(proximo.run(pedido).await);
+    };
+    let (_, token) = portador
+        .to_str()
+        .ok()
+        .and_then(|v| v.split_once(' '))
+        .filter(|(e, _)| e.eq_ignore_ascii_case("bearer"))
+        .ok_or(Erro::NaoAutenticado)?;
+    let rota = pedido
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|r| r.as_str().strip_prefix("/api"))
+        .unwrap_or_default();
+    let sessao = ApiTokenProvider
+        .autenticar(&estado, token, pedido.method().as_str(), rota)
+        .await?;
+    let ia = sessao.escopos.is_none();
+    let anexo = rota == "/anexos/{id}";
+    let diff = rota == "/documentos/{id}/diff";
+    pedido.extensions_mut().insert(sessao);
+    let resposta = proximo.run(pedido).await;
+    let binario = anexo
+        && resposta
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|tipo| tipo.as_bytes().starts_with(b"image/"));
+    if ia && !binario {
+        return sem_senhas(&estado, resposta, diff).await;
+    }
+    Ok(resposta)
+}
+
+const LIMITE_LEITURA: usize = 4 * 1024 * 1024;
+static LIMPEZAS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Vaga de limpeza e impressões cadastradas; `None` se nenhum segredo tem impressão.
+async fn protecao(
+    estado: &Estado,
+) -> Result<Option<(tokio::sync::SemaphorePermit<'static>, HashSet<Vec<u8>>)>, Erro> {
+    let tem_impressoes: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM segredos WHERE cardinality(impressoes) > 0)",
+    )
+    .fetch_one(&estado.cfg.pool)
+    .await?;
+    if !tem_impressoes {
+        return Ok(None);
+    }
+    let vaga = tokio::time::timeout(std::time::Duration::from_secs(5), LIMPEZAS.acquire())
+        .await
+        .map_err(|_| Erro::Limite)?
+        .map_err(|_| Erro::Limite)?;
+    let impressoes: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT DISTINCT unnest(impressoes) FROM segredos")
+            .fetch_all(&estado.cfg.pool)
+            .await?;
+    Ok(Some((vaga, impressoes.into_iter().collect())))
+}
+
+/// Entre as revisões `(documento, número)`, os documentos com senha cadastrada no título, na
+/// descrição ou no conteúdo inteiro. A memória resume e corta: precisa procurar antes.
+pub(crate) async fn com_senha(
+    estado: &Estado,
+    revisoes: &[(i64, i32)],
+) -> Result<HashSet<i64>, Erro> {
+    let mut achados = HashSet::new();
+    if revisoes.is_empty() {
+        return Ok(achados);
+    }
+    let Some((mut vaga, mut impressoes)) = protecao(estado).await? else {
+        return Ok(achados);
+    };
+    // Poucas por vez: cada nota vai até 500 KB.
+    for lote in revisoes.chunks(8) {
+        let (ids, numeros): (Vec<i64>, Vec<i32>) = lote.iter().copied().unzip();
+        let notas: Vec<(i64, [String; 3])> = sqlx::query_as::<_, (i64, String, String, String)>(
+            "SELECT d.id, r.titulo, coalesce(d.descricao, ''), r.conteudo
+             FROM unnest($1::bigint[], $2::int[]) p(id, numero)
+             JOIN documentos d ON d.id = p.id
+             JOIN revisoes r ON (r.documento_id, r.numero) = (p.id, p.numero)",
+        )
+        .bind(ids)
+        .bind(numeros)
+        .fetch_all(&estado.cfg.pool)
+        .await?
+        .into_iter()
+        .map(|(id, titulo, descricao, conteudo)| (id, [titulo, descricao, conteudo]))
+        .collect();
+        let chave = estado.cfg.chave_hmac.clone();
+        let (v, i, com) = tokio::task::spawn_blocking(move || {
+            let com: Vec<i64> = notas
+                .iter()
+                .filter(|(_, campos)| {
+                    campos
+                        .iter()
+                        .any(|c| lastro_core::sanitizador::tem_impressao(&chave, c, &impressoes))
+                })
+                .map(|n| n.0)
+                .collect();
+            (vaga, impressoes, com)
+        })
+        .await
+        .map_err(|e| Erro::Interno(e.to_string()))?;
+        (vaga, impressoes) = (v, i);
+        achados.extend(com);
+    }
+    Ok(achados)
+}
+
+/// Limpa texto antigo que passou a conter uma senha protegida.
+async fn sem_senhas(estado: &Estado, resposta: Response, diff: bool) -> Result<Response, Erro> {
+    let Some((vaga, impressoes)) = protecao(estado).await? else {
+        return Ok(resposta);
+    };
+    let (mut partes, corpo) = resposta.into_parts();
+    let bytes = to_bytes(corpo, LIMITE_LEITURA)
+        .await
+        .map_err(|_| Erro::Proibido)?;
+    let chave = estado.cfg.chave_hmac.clone();
+    let corpo = tokio::task::spawn_blocking(move || {
+        let _vaga = vaga;
+        if bytes.is_empty() {
+            return Ok(bytes);
+        }
+        let mut valor: Value = serde_json::from_slice(&bytes).map_err(|_| Erro::Proibido)?;
+        if diff && let Some(blocos) = valor["blocos"].as_array() {
+            for excluir in ["removido", "inserido"] {
+                let lado: String = blocos
+                    .iter()
+                    .filter_map(|b| b["trechos"].as_array())
+                    .flatten()
+                    .filter(|t| t["op"] != excluir)
+                    .filter_map(|t| t["texto"].as_str())
+                    .collect();
+                if lastro_core::sanitizador::tem_impressao(&chave, &lado, &impressoes) {
+                    return Err(Erro::Proibido);
+                }
+            }
+        }
+        limpar(&mut valor, &chave, &impressoes);
+        Ok::<_, Erro>(valor.to_string().into())
+    })
+    .await
+    .map_err(|e| Erro::Interno(e.to_string()))??;
+    partes.headers.remove(header::CONTENT_LENGTH);
+    Ok(Response::from_parts(partes, Body::from(corpo)))
+}
+
+fn limpar(valor: &mut Value, chave: &[u8], impressoes: &HashSet<Vec<u8>>) {
+    match valor {
+        Value::String(s) if lastro_core::sanitizador::tem_impressao(chave, s, impressoes) => {
+            *s = "…".into();
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| limpar(v, chave, impressoes)),
+        Value::Object(o) => o.values_mut().for_each(|v| limpar(v, chave, impressoes)),
+        _ => {}
+    }
+}
+
+/// Audita a escrita por token na transação que a efetiva.
+pub async fn registrar_escrita(
+    conexao: &mut sqlx::PgConnection,
+    sessao: &Sessao,
+    objeto: &str,
+) -> Result<(), sqlx::Error> {
+    if let Some(id) = sessao.token_id {
+        auditar(
+            conexao,
+            sessao.usuario,
+            "token.escrita",
+            objeto,
+            json!({ "token_id": id }),
+        )
+        .await?;
+    }
+    Ok(())
 }
