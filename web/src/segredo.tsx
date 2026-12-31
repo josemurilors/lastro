@@ -32,11 +32,12 @@ export function Revelar({ id, rotulo }: { id: string; rotulo: string }) {
     setBuscando(para)
     try {
       const { valor } = await api<{ valor: string }>('POST', `/segredos/${id}/revelar`)
-      if (para === 'mostrar') setValor(valor)
+      // Quem trocou de aba durante o pedido não pode achar a senha aberta ao voltar.
+      if (para === 'mostrar') document.hidden || setValor(valor)
       else
         await navigator.clipboard.writeText(valor).then(
           () => setCopiado('Copiado.'),
-          () => setCopiado('Clique em Copiar de novo.'),
+          () => setCopiado('O navegador não deixou copiar. Clique em Copiar de novo; se continuar, libere a área de transferência nas permissões do site.'),
         )
     } catch (e) {
       if (e instanceof ErroApi && e.status === 428) setPedirSenha(para)

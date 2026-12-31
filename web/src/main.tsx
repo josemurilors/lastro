@@ -9,6 +9,7 @@ import './tema'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, type Categoria, ErroApi, type Eu, type Item, type Segredo, sessao } from './api'
+import { Entrada } from './calado'
 import { Casca } from './casca'
 import { Lentos, Situacao, useDados } from './comum'
 import { App } from './contexto'
@@ -56,20 +57,20 @@ function Raiz() {
 
   if (!config.dados || eu === undefined)
     return (
-      <main className="entrar">
+      <main className="espera">
         <Situacao dados={undefined} erro={config.erro ?? falha} repetir={() => (config.recarregar(), conferir())} />
       </main>
     )
   if (eu === null)
     return (
-      <main className="entrar">
+      <Entrada>
         {falha && <Situacao dados={undefined} erro={falha} repetir={conferir} />}
         {config.dados.primeiro_acesso ? (
           <CriarConta codigo={config.dados.codigo} entrou={entrou} />
         ) : (
           <Entrar ad={config.dados.ad} entrou={entrou} />
         )}
-      </main>
+      </Entrada>
     )
   const sair = async () => {
     if (pendente() && !confirm('Há texto não salvo, que será perdido. Sair mesmo assim?')) return
@@ -133,7 +134,7 @@ function Sessao({ eu, cofre, ad, aberto, versao, atualizar, sair, children }: {
 
   if (!ultimo.categorias)
     return (
-      <main className="entrar">
+      <main className="espera">
         <Situacao dados={undefined} erro={canais.erro} repetir={canais.recarregar} />
         {children}
       </main>

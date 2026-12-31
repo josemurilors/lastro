@@ -85,7 +85,7 @@ function Lista({ titulo, itens }: { titulo: string; itens: Item[] }) {
   return (
     <section aria-label={titulo}>
       <h2>{titulo}</h2>
-      <table className="tabela linhas empilha">
+      <table className="tabela linhas empilha curta">
         <thead className="so-leitor">
           <tr><th scope="col">Página</th><th scope="col">Canal</th><th scope="col">Alterada</th></tr>
         </thead>

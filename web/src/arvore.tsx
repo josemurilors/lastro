@@ -16,6 +16,16 @@ export const visiveis = (categorias: Categoria[], espaco: Espaco) =>
     .filter((g) => g.espaco === espaco && (!g.arquivada_em || g.nivel >= 3))
     .map((g) => ({ ...g, canais: g.canais.filter((c) => !c.arquivado_em || c.nivel >= 3) }))
 
+let mostrado = ''
+/** Traz o item atual para a vista, uma vez por endereço e item: não briga com quem rola a árvore. */
+function mostrarAtual(caminho: string) {
+  const atual = [...document.querySelectorAll<HTMLElement>('.arvore [aria-current]')].at(-1)
+  const onde = `${caminho.split('?')[0]} ${atual?.dataset.k}`
+  if (mostrado === onde || !atual?.getClientRects().length) return
+  mostrado = onde
+  atual.scrollIntoView({ block: 'nearest' })
+}
+
 /**
  * Árvore de navegação (`role="tree"`): ramo, grupo, canal e página. Só o que está aberto é
  * desenhado, então "item visível" é todo `treeitem` do DOM.
@@ -34,8 +44,9 @@ export function Arvore({ canalAtual }: { canalAtual?: number }) {
   // Um único item no Tab: o focado por último, senão o canal atual, senão o primeiro.
   useEffect(() => {
     const itens = [...raiz.current!.querySelectorAll<HTMLElement>('[role=treeitem]')]
-    const alvo = itens.find((e) => e.dataset.k === foco) ?? itens.find((e) => e.getAttribute('aria-current')) ?? itens[0]
+    const alvo = itens.find((e) => e.dataset.k === foco) ?? itens.filter((e) => e.getAttribute('aria-current')).at(-1) ?? itens[0]
     for (const e of itens) e.tabIndex = e === alvo ? 0 : -1
+    mostrarAtual(caminho)
   })
 
   function teclas(e: KeyboardEvent<HTMLUListElement>) {
@@ -118,7 +129,7 @@ export function Arvore({ canalAtual }: { canalAtual?: number }) {
                               role="treeitem"
                               data-k={k}
                               aria-expanded={aberto(k)}
-                              aria-current={c.id === canalAtual && caminho.startsWith('/canais/') ? 'page' : undefined}
+                              aria-current={c.id !== canalAtual ? undefined : caminho.startsWith('/canais/') ? 'page' : 'location'}
                               style={nivel(2)}
                               onClick={abrir}
                             >
@@ -152,6 +163,8 @@ function Paginas({ canal }: { canal: Canal }) {
   const { caminho } = useRota()
   const { dados } = useDados(() => api<{ itens: Item[] }>('GET', `/documentos?canal=${canal.id}`), `${canal.id} ${versao}`)
   const itens = dados?.itens.filter((d) => !d.arquivado_em)
+  // As páginas chegam depois da árvore.
+  useEffect(() => mostrarAtual(caminho))
   if (!itens?.length) return null
   return (
     <ul role="group">

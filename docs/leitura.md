@@ -25,7 +25,8 @@ Espaço (**Humanos** ou **IA**) › grupo › canal › página. Nada muda no ba
 - Dois ramos sempre separados, cada um com título, símbolo e cor própria e uma linha entre eles: **Humanos** em cima, **IA** embaixo. Quem não tem acesso à IA não vê o ramo nem um aviso.
 - Árvore com `role="tree"`: setas abrem, fecham e andam; `Home`, `End` e letra inicial funcionam. Lembra o que ficou aberto. Páginas de um canal carregam quando ele abre; acima de 50, "Ver todas" leva ao índice.
 - Cadeado no que é restrito. Linhas de 28 px (44 no toque).
-- No pé: Novidades, Segredos, Pessoas e acesso, Registros, conta.
+- O item aberto fica sempre à vista ao navegar.
+- No pé: Início, Segredos, Pessoas e acesso, Registros, Configurações, conta. Abaixo de 768 px, a administração recolhe em **Sistema**.
 
 ### Leitura
 Na primeira dobra, sem rolar, em 1440 × 900 e em 390 × 844:
@@ -40,6 +41,7 @@ Na primeira dobra, sem rolar, em 1440 × 900 e em 390 × 844:
 - Título de seção tem link próprio, copiável.
 - Código com destaque de sintaxe, linguagem indicada, botão Copiar discreto, sempre visível no toque e no foco. Linha longa rola dentro do bloco. Comando nunca é executado pela página.
 - Senha continua coberta, com Mostrar e Copiar.
+- Página da IA não revisada diz isso no alto, com **Revisar e mover para Humanos** para quem escreve nas duas pontas.
 
 ### Contexto
 - **Nesta página:** índice de `##` e `###` que marca a seção lida. Some se houver menos de dois.
@@ -47,7 +49,7 @@ Na primeira dobra, sem rolar, em 1440 × 900 e em 390 × 844:
 - **Referências:** "Aponta para" e "Citada em", só com páginas que a pessoa pode ver, sem contar as outras.
 
 ### Painel auxiliar
-Comparar versões sem sair da página, lado a lado ou em linha, com `+`/`−` além da cor. Também abre em tela cheia, com endereço próprio.
+Comparar versões sem sair da página, lado a lado ou em linha, com `+`/`−` além da cor. Também abre em tela cheia, com endereço próprio; abaixo de 768 px, só assim.
 
 ### Canal
 Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, versão. Ordena por coluna, filtra por texto, tipo e estado; padrão, alterados por último primeiro. `J`/`K` anda, `Enter` abre.
@@ -64,13 +66,16 @@ Abre um **índice em tabela**: título, tipo, estado, alterado por, quando, vers
 O espaço Humanos é **somente leitura para a IA**. No cabeçalho da página, marca discreta com símbolo e texto: **Humanos** ou **IA · não revisado**. Ao passar ou focar: "A IA lê, mas não altera" ou "Escrito por IA; confira antes de usar". Na IA, uma linha de 2 px na cor do ramo no alto da coluna de leitura. A diferença não pode depender só da cor.
 
 ## Visual
+A interface é o casco: lastro é o peso que assenta o navio na linha d'água.
+- **Navegação = costado**, escura nos dois temas. Humanos fica no aço; a **linha d'água** separa a IA, submersa em verde-mar; no pé, a **quilha** em zarcão guarda o que sustenta o resto (Segredos, Pessoas, Registros, Configurações). Quem não vê a IA não vê a linha.
+- **Régua de calado:** no contexto, cada revisão é uma marca e a atual toca a água. Letreiro e algarismos são traço próprio em SVG (`calado.tsx`), só na marca, na entrada e no número da versão atual, sempre decorativos e com o texto ao lado.
+- **Entrada:** o casco desce até a linha d'água conforme os campos são preenchidos, só em CSS (`:valid`).
 - Escuro e claro, seguindo o sistema, com escolha manual. OKLCH em duas camadas, primitivos e semânticos; componente não usa cor crua.
-- Quatro superfícies próximas: fundo, navegação, leitura e painel. A diferença entre vizinhas fica entre 0,015 e 0,035 de luminosidade.
-- Linhas de 1 px de baixo contraste separam áreas. Borda de campo e foco mantêm 3:1; texto, 4,5:1; corpo da página, 7:1. Medir nos dois temas.
-- Sem sombra, exceto na busca e nos menus. Sem card dentro de card, gradiente, brilho, vidro ou emoji. Raio de até 6 px.
-- IBM Plex Sans e Mono, já servidas pelo Lastro. Corpo 15/24, interface 13/20, código 13/20, título 24/32. Pesos 400 a 600.
-- Um destaque só, para ação e foco. Cor de ramo só em marcas de ramo.
-- Troca de página sem animação. Painéis em até 120 ms; nada com movimento reduzido.
+- Zarcão é o único destaque, para ação, foco e marca. Verde-mar só na IA. Erro e remoção puxam para o carmim, para não se confundir com o zarcão.
+- Fio forte de 2 px sob o título; linhas de 1 px de baixo contraste no resto. Borda de campo e foco mantêm 3:1; texto, 4,5:1; corpo da página, 7:1. Medir nos dois temas.
+- Sem sombra, exceto na busca, nos menus e nas gavetas. Sem card dentro de card, gradiente, brilho, vidro, textura de água ou emoji. Raio de até 4 px.
+- IBM Plex Sans e Mono, já servidas pelo Lastro. Corpo 15/24, interface 13/20, código 13/20, título 30/36 (26/32 no celular). Pesos 400 a 600.
+- Troca de página sem animação. Diálogos em 120 ms; a única cena é a entrada. Nada com movimento reduzido.
 
 ## Teclado
 `Ctrl+K` buscar · `C` nova página · `E` editar · `H` histórico · `D` comparar · `J`/`K` próxima e anterior · `[` navegação · `]` contexto · `Esc` fecha o que estiver aberto · `?` lista de atalhos. Nunca dentro de campo de texto, e cada um tem um botão equivalente.

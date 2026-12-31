@@ -19,6 +19,7 @@ const TRACOS = {
   pessoas: 'M8 8a2.75 2.75 0 1 0 0-5.5A2.75 2.75 0 0 0 8 8zM3 13.5c.5-2.5 2.5-3.5 5-3.5s4.5 1 5 3.5',
   registros: 'M4 2.5h8v11H4zM6 5.5h4M6 8h4M6 10.5h2.5',
   tema: 'M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM8 2.5v11M8 5h4M8 8h5M8 11h4',
+  canal: 'M2.5 4.5h4l1.5 2h5.5v6h-11z',
   pagina: 'M4 2h5l3 3v9H4zM9 2v3h3',
   // Ramos: uma pessoa e um conjunto de nós ligados, para não depender só da cor.
   humano: 'M8 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3.5 14v-1c0-2.2 2-3.5 4.5-3.5s4.5 1.3 4.5 3.5v1',
