@@ -24,7 +24,7 @@ export type Salvo = { id?: number; numero: number; segredos: (Achado & { id: str
 
 export class ErroApi extends Error {
   /** `incerto`: gravação sem resposta; o servidor pode ter salvo. */
-  constructor(public status: number, public corpo: { erro?: string; campo?: string; motivo?: string; atual?: Documento; previa?: unknown; id?: string; pode_atualizar?: boolean; conflitos?: { pagina: string | null; motivo: string }[]; barradas?: { pagina: string | null; linha: number; motivo: string }[] }, public incerto = false) {
+  constructor(public status: number, public corpo: { erro?: string; campo?: string; motivo?: string; atual?: Documento; previa?: unknown; id?: string; pode_atualizar?: boolean; conflitos?: { pagina: string | null; motivo: string }[]; barradas?: { pagina: string | null; linha: number | null; motivo: string }[] }, public incerto = false) {
     super(corpo.erro ?? `erro ${status}`)
   }
 }

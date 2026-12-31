@@ -137,7 +137,7 @@ export function Importar({ fechar }: { fechar: () => void }) {
         await carregar('atual')
         if (falha) setErro(`Não deu para confirmar o cancelamento. ${falha}`)
       } else if (x.status === 409 && x.corpo.id) await carregar(x.corpo.id), setErro(explicar(x))
-      else setErro(x.status === 429 ? 'Você já enviou 20 arquivos na última hora. Espere um pouco e envie de novo.' : frase(x))
+      else setErro(x.status === 429 && !x.corpo.erro?.startsWith('muitas') ? 'Você já enviou 20 arquivos na última hora. Espere um pouco e envie de novo.' : frase(x))
     }
     setEnvio(undefined)
   }
@@ -348,7 +348,7 @@ function Previa({ importacao, previa, erroDeFora, fechar, gravando, importada, d
           {!!(recusa?.erro.corpo.conflitos || recusa?.erro.corpo.barradas) && (
             <ul className="marcas">
               {recusa.erro.corpo.conflitos?.map((x, i) => <li key={i}>{x.pagina ?? 'Página sem título'}: {x.motivo}</li>)}
-              {recusa.erro.corpo.barradas?.map((x, i) => <li key={i}>{x.pagina ?? 'Página sem título'}, linha {x.linha}: {x.motivo}</li>)}
+              {recusa.erro.corpo.barradas?.map((x, i) => <li key={i}>{x.pagina ?? 'Nos nomes, nas descrições ou no texto'}{x.linha ? `, linha ${x.linha}` : ''}: {x.motivo}</li>)}
             </ul>
           )}
         </div>
