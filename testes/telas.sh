@@ -49,6 +49,7 @@ navegador espacos
 navegador gente
 navegador config
 navegador teclado
+navegador livros
 # Nem hash nem senha em log nenhum.
 registros=$(docker compose logs --no-color)
 # shellcheck disable=SC2016 # o cifrão é literal: procura o começo de um hash

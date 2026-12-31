@@ -14,6 +14,7 @@ import { App } from './contexto'
 import { Pagina, type Modo } from './documento'
 import { Editor, rascunhoDe } from './editor'
 import { Icone, type NomeDeIcone } from './icones'
+import { Importar } from './importar'
 import { Inicio } from './inicio'
 import { Gente } from './pessoas'
 import { rascunhos } from './rascunhos'
@@ -37,7 +38,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
   const [nav, setNav] = useState(MEDIO.matches)
   const [ctx, setCtx] = useState(LARGO.matches)
   const [largura, setLargura] = useGuardado('nav.largura', 264)
-  const [aberto, setAberto] = useState<'busca' | 'atalhos' | 'organizar' | 'senha'>()
+  const [aberto, setAberto] = useState<'busca' | 'atalhos' | 'organizar' | 'senha' | 'importar'>()
   const [administrar, setAdministrar] = useState<Alvo>()
   const [acesso, setAcesso] = useState<Lugar>()
   const [resposta, setResposta] = useState<{ caminho: string; r: Salvo }>()
@@ -213,6 +214,9 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
               {categorias.some((g) => g.nivel >= 3 && !g.arquivada_em) && (
                 <button type="button" aria-label="Novo canal" onClick={() => setAdministrar({ novo: 'canal', escolher: true, grupo: canalDaTela?.grupo })}><Icone n="nova" /> Canal</button>
               )}
+              {eu.admin && eu.poderes.includes('espaco_ia') && (
+                <button type="button" onClick={() => setAberto('importar')}>Importar livro</button>
+              )}
             </div>
           )}
           <div className="nav-corpo">
@@ -258,6 +262,7 @@ export function Casca({ sair, aberto: semLogin }: { sair: () => void; aberto: bo
         {tela}
         {aberto === 'busca' && <Busca acoes={acoesDaBusca} fechar={() => setAberto(undefined)} />}
         {aberto === 'organizar' && <Organizar fechar={() => setAberto(undefined)} administrar={setAdministrar} />}
+        {aberto === 'importar' && <Importar fechar={() => setAberto(undefined)} />}
         {aberto === 'senha' && <TrocarSenha fechar={() => setAberto(undefined)} />}
         {aberto === 'atalhos' && (
           <Dialogo titulo="Atalhos de teclado" fechar={() => setAberto(undefined)}>

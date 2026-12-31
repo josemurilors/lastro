@@ -19,7 +19,7 @@
 | | |
 | --- | --- |
 | **Versão** | 0.1.0 |
-| **Estado** | API, telas, permissões, registros, tokens, imagens, memória para IAs e cópia cifrada prontos; importar livros, acesso a servidores e eliminação de dados só especificados |
+| **Estado** | API, telas, permissões, registros, tokens, imagens, memória para IAs, importar livros (sem OCR) e cópia cifrada prontos; acesso a servidores e eliminação de dados só especificados |
 | **Contexto** | Documentação com histórico e cofre de senhas, em instalação própria |
 | **Alvo** | Computador pessoal ou servidor em rede local ou VPN |
 
@@ -54,6 +54,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Grupo ou canal restrito não aparece para quem está fora dele (lista, busca, novidades e endereço direto respondem como se não existisse). O acesso é dado a pessoas e equipes (Ver, Escrever, Gerenciar); canal restrito dentro de grupo restrito exige os dois. Só a conta de emergência vê tudo ([permissões](docs/permissoes.md)).
 - Cópia de segurança diária cifrada, com restauração.
 - [Exportar tudo](docs/pacote.md#exportar-tudo) em Markdown, em ZIP pela tela ou por `infra/pacote.sh exportar-tudo`. É texto aberto e não substitui a cópia cifrada.
+- [Importar livros](docs/importar-livros.md) pela tela, só para administrador: Markdown, EPUB e PDF com texto viram um canal no espaço IA, um capítulo por página, com prévia antes de gravar. O conversor é isolado e opcional: ligue com `docker compose --profile livros up -d --build`. **Ainda não há OCR**, então PDF escaneado é recusado, e **nenhum livro real foi medido**.
 - Troca de senha da conta local pelo painel.
 - Aviso quando o servidor demora, sem perder o texto.
 
@@ -65,7 +66,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 
 | Item | Especificação | Estado |
 | --- | --- | --- |
-| Importar livros | [docs/importar-livros.md](docs/importar-livros.md) | especificado: Markdown, EPUB e PDF com texto; OCR depois |
+| OCR na importação de livros | [docs/importar-livros.md](docs/importar-livros.md#ocr) | especificado; depende de medir com um livro real |
 | Eliminar dados pessoais | [docs/eliminacao.md](docs/eliminacao.md) | especificado, detalhes a aprovar |
 | Acesso a servidores por IA | [docs/acesso-a-servidores.md](docs/acesso-a-servidores.md) | especificado |
 
@@ -99,7 +100,7 @@ flowchart LR
   end
 ```
 
-O OpenBao só existe no perfil `cofre`.
+O OpenBao só existe no perfil `cofre`; o conversor de livros, no perfil `livros`, numa rede própria e sem saída.
 
 | Área | Escolha | Papel |
 | --- | --- | --- |

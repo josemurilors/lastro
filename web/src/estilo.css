@@ -271,8 +271,8 @@ fieldset { border: 1px solid var(--linha); border-radius: var(--raio); margin: 8
 .nav-topo .buscar:hover { background: var(--p-n-800); color: var(--texto); }
 .tecla { font: 400 11px/16px var(--mono); color: var(--texto-3); border: 1px solid var(--linha); border-bottom-width: 2px; border-radius: var(--raio-2); padding: 0 4px; }
 .nav-topo .buscar .tecla { margin-left: auto; }
-.nav-criar { display: flex; gap: 4px; padding: 0 8px 8px; }
-.nav-criar button { flex: 1; border-color: var(--p-n-550); color: var(--texto-2); }
+.nav-criar { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }
+.nav-criar button { flex: auto; white-space: nowrap; border-color: var(--p-n-550); color: var(--texto-2); }
 .nav-criar button:hover { color: var(--texto); }
 .nav-corpo { flex: 1; min-height: 0; overflow: auto; scroll-padding-block: 12px; display: flex; flex-direction: column; }
 .nav-corpo > .arvore { flex: 1; display: flex; flex-direction: column; }
@@ -496,6 +496,23 @@ dialog.busca { width: min(640px, calc(100vw - 24px)); margin-top: 12vh; padding:
 .busca li .trecho { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .busca mark { background: none; color: var(--texto); font-weight: 600; }
 .busca > p { margin: 0; padding: 8px 16px; border-top: 1px solid var(--linha); color: var(--texto-3); }
+/* ---------- importar livro ---------- */
+dialog:has(.importar) { width: min(860px, calc(100vw - 24px)); }
+.importar h3:focus { outline: none; }
+.importar progress { width: 100%; accent-color: var(--destaque); }
+.soltar { border: 1px dashed var(--borda-campo); border-radius: var(--raio); padding: 0 16px 8px; }
+.capitulos { list-style: none; margin: 0; padding: 0; }
+/* `content-visibility`: centenas de capítulos só são desenhados quando chegam perto da tela. */
+.capitulo { border-top: 1px solid var(--linha); padding: 12px 0; content-visibility: auto; contain-intrinsic-size: auto 140px; }
+.capitulo-nome { display: flex; gap: 8px; align-items: center; }
+.capitulo-nome input[type='checkbox'] { flex: none; }
+.capitulo .comeco { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.capitulo summary { cursor: pointer; min-height: var(--alvo); line-height: var(--alvo); }
+.importar .marcas { overflow-wrap: anywhere; }
+/* A barra gruda no pé do diálogo, que tem 20 px de respiro; o foco rola para cima dela. */
+.acoes.fixas { position: sticky; bottom: -20px; margin-bottom: -20px; padding: 12px 0; background: var(--painel); border-top: 1px solid var(--linha); }
+dialog:has(.acoes.fixas) { scroll-padding-bottom: 96px; }
+
 .organizar h3 { margin: 16px 0 4px; }
 .organizar ul { list-style: none; margin: 0; padding: 0; }
 .organizar li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--linha); }

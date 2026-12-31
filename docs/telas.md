@@ -26,6 +26,7 @@ Duas camadas, primitivos e semânticos; componente não usa cor crua. IBM Plex S
 ## Comportamento
 - **Entrar:** usuário e senha. O AD só aparece se estiver ligado; com ele, a conta local fica atrás de "Entrar com conta local". A API ganha `GET /api/config`, público, só com `{ad, cofre}` booleanos. Erro não diz se o usuário existe.
 - **Novidades (feed geral):** do mais novo para o mais antigo, agrupado por dia, atualiza a cada 10 s só com a aba visível. Item: autor, ação, título, resumo, `+6 −2`, **Ver diff**.
+- **Importar livro:** na lateral, ao lado de + Grupo e + Canal, só para administrador; abre um diálogo com envio, andamento e prévia (ver `importar-livros.md`). Fechar não perde o trabalho; as edições da prévia ficam só na memória da aba.
 - **Ver diff no canal e em Novidades:** expande no lugar até 12 linhas, com "Abrir comparação" para a tela inteira. Não perde a posição.
 - **Canal:** cada informação mostra hora e autor, título e blocos, como uma mensagem. Senha aparece coberta, com Mostrar e Copiar; campos e código têm Copiar. Informação longa recolhe depois de cerca de 20 linhas, com "Ver tudo". Separação por espaço, sem cards. Se chegar algo novo enquanto a pessoa lê acima, a tela não pula: aparece "1 nova informação".
 - **(editado):** ao lado da hora, como no chat, mas clicável: abre o diff ali mesmo, com quem editou e quando. A informação não muda de lugar ao ser editada.

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import AxeBuilder from '@axe-core/playwright'
 import { chromium } from 'playwright'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { crc32, deflateSync } from 'node:zlib'
 
@@ -24,7 +25,7 @@ async function sessao(extra) {
   pagina.on('console', (m) => {
     if (m.type() !== 'error' && m.type() !== 'warning') return
     // O navegador anota toda resposta de erro; estas o roteiro provoca de propósito.
-    const status = m.text().match(/status of (401|404|409|410|422|428|503)/)?.[1]
+    const status = m.text().match(/status of (401|404|409|410|422|428|429|503)/)?.[1]
     if (status) esperados.set(status, (esperados.get(status) ?? 0) + 1)
     else if (quedaProvocada && m.text().includes('net::ERR_FAILED')) return
     else problemas.push(`console: ${m.text()}`)
@@ -1494,10 +1495,262 @@ async function config(p) {
   passo('nota guardada pela IA mostra as fontes; citação antiga avisa e leva à comparação')
 }
 
+/** O `telas.sh` sobe sem o conversor: o resto do fluxo usa respostas simuladas. */
+async function livros(p) {
+  await p.goto('/')
+  // Vem depois de `teclado`, que troca a senha.
+  await entrar(p, NOVA_SENHA)
+  await visivel(titulo(p, 'Início'))
+  const importar = botao(lateral(p), 'Importar livro')
+  const dialogo = p.getByRole('dialog', { name: 'Importar livro' })
+  const arquivo = { name: 'redes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Um\n\ntexto\n') }
+  /** Só pelo teclado: Enter no botão, Enter no campo de arquivo. */
+  // Um ouvinte só, desde o começo: ligado a cada vez, o Enter às vezes chegava antes dele.
+  p.on('filechooser', (seletor) => void seletor.setFiles(arquivo))
+  const escolher = async () => {
+    await dialogo.getByLabel(/Arquivo do livro/).focus()
+    await p.keyboard.press('Enter')
+  }
+  await importar.focus()
+  await p.keyboard.press('Enter')
+  await escolher()
+  await visivel(dialogo.getByText('docker compose --profile livros up -d', { exact: false }))
+  await capturar(p, 'livro-desligado')
+  await p.keyboard.press('Escape')
+  await dialogo.waitFor({ state: 'detached' })
+  assert.equal(await importar.evaluate((e) => e === document.activeElement), true, 'o foco não voltou ao botão')
+
+  const id = 'a'.repeat(32)
+  const canal = (await (await p.request.get('/api/canais')).json()).categorias.flatMap((g) => g.canais).find((c) => c.nome === 'notas')
+  const capitulos = Array.from({ length: 300 }, (_, origem) => ({
+    origem, titulo: `Capítulo ${origem + 1}`, descricao: 'Portas e cabos', bytes: 4096,
+    comeco: 'O começo do capítulo, com um endereço-comprido-sem-espaços-'.repeat(4),
+    secoes: origem === 1 ? [{ secao: 1, titulo: 'Portas' }, { secao: 2, titulo: 'Cabos' }] : [],
+    avisos: origem ? [] : ['imagens ficaram de fora'],
+    retiradas: origem === 2 ? [{ linha: 7, motivo: 'linha com cara de senha' }] : [],
+  }))
+  const importacao = (estado, extra) => ({
+    id, arquivo: 'redes.md', sha256: '0'.repeat(64), estado, erro: null, criado_em: '2026-12-31T12:00:00Z', mesmo_arquivo: [],
+    previa: estado === 'pronta' ? { titulo: 'Redes', autor: 'Autora Inventada', avisos: ['capítulos deduzidos pelo tamanho da letra'], capitulos } : null,
+    ...extra,
+  })
+  let atual = null
+  let envio
+  let consultas = 0
+  const pedidos = []
+  const respostas = []
+  const apagadas = []
+  /** Quando há promessa aqui, o pedido espera por ela. */
+  let reterEnvio
+  let reterAplicar
+  await p.route('**/api/importacoes**', async (rota) => {
+    const pedido = rota.request()
+    const metodo = pedido.method()
+    const responder = (status, corpo) => rota.fulfill({ status, json: corpo })
+    if (pedido.url().endsWith('/aplicar')) {
+      pedidos.push(pedido.postDataJSON())
+      await reterAplicar
+      return responder(...respostas.shift())
+    }
+    if (metodo === 'POST' && reterEnvio) {
+      await reterEnvio
+      return rota.abort().catch(() => {})
+    }
+    if (metodo === 'POST') return responder(...envio)
+    if (metodo === 'DELETE') {
+      apagadas.push(pedido.url().split('/').at(-1))
+      atual = null
+      return rota.fulfill({ status: 204 })
+    }
+    consultas++
+    return atual ? responder(200, atual) : responder(404, { erro: 'não encontrado' })
+  })
+
+  const abrir = async () => {
+    await importar.click()
+    await dialogo.waitFor()
+  }
+  await abrir()
+  for (const [resposta, texto] of [
+    [[503, { erro: 'a fila de conversão está cheia; tente em alguns minutos' }], 'A fila de conversão está cheia'],
+    [[429, { erro: 'limite' }], '20 arquivos na última hora'],
+    [[422, { erro: 'o arquivo passa do limite de tamanho (LIVRO_MAX_MB)' }], 'LIVRO_MAX_MB'],
+  ]) {
+    envio = resposta
+    await escolher()
+    await visivel(dialogo.getByText(texto))
+  }
+
+  // Arrastar, converter, cancelar.
+  atual = importacao('convertendo')
+  envio = [202, { id }]
+  const solto = await p.evaluateHandle(() => {
+    const d = new DataTransfer()
+    d.items.add(new File(['# Um'], 'redes.md'))
+    return d
+  })
+  await dialogo.locator('.soltar').dispatchEvent('drop', { dataTransfer: solto })
+  await visivel(dialogo.getByRole('status').getByText('Convertendo redes.md', { exact: false }))
+  await capturar(p, 'livro-convertendo', false)
+  await botao(dialogo, 'Cancelar').click()
+  await visivel(dialogo.getByLabel(/Arquivo do livro/))
+
+  atual = importacao('falhou', { erro: 'o PDF não tem texto' })
+  envio = [409, { erro: 'já há uma importação sua: importe ou cancele antes', id }]
+  await escolher()
+  await visivel(dialogo.getByText('o PDF não tem texto'))
+
+  // Fechar e voltar reencontra; aba escondida não consulta.
+  atual = importacao('convertendo')
+  await p.keyboard.press('Escape')
+  await abrir()
+  await visivel(dialogo.getByRole('status').getByText('Convertendo', { exact: false }))
+  const esconder = (v) => p.evaluate((v) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => v })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, v)
+  await esconder(true)
+  await p.waitForTimeout(500)
+  const antes = consultas
+  await p.waitForTimeout(4500)
+  assert.equal(consultas, antes, 'consultou com a aba escondida')
+  atual = importacao('pronta')
+  await esconder(false)
+  await visivel(dialogo.getByText('Prévia pronta: 300 capítulos', { exact: false }))
+  await visivel(dialogo.getByText('Capítulo 3, linha 7: linha com cara de senha'))
+  const depois = consultas
+  await p.waitForTimeout(3000)
+  assert.equal(consultas, depois, 'consultou com a prévia pronta')
+  await capturar(p, 'livro-previa')
+  await p.emulateMedia({ colorScheme: 'dark' })
+  await capturar(p, 'livro-previa-escuro')
+  await p.emulateMedia({ colorScheme: 'light' })
+
+  const cap = (n) => dialogo.getByRole('textbox', { name: `Título do capítulo ${n}: Capítulo ${n}`, exact: true })
+  const marca = (n) => dialogo.getByRole('checkbox', { name: `Importar o capítulo ${n}: Capítulo ${n}`, exact: true })
+  await campo(dialogo, 'Nome do canal').press('Enter')
+  assert.equal(pedidos.length, 0, 'Enter num campo importou')
+  await botao(dialogo, 'Importar').click()
+  await visivel(dialogo.getByText('Diga o grupo.', { exact: false }))
+  await dialogo.getByRole('combobox', { name: 'Grupo na IA' }).fill('Rascunhos')
+  await campo(dialogo, 'Nome do canal').fill('notas')
+  await visivel(dialogo.getByText('Já existe um canal com esse nome nesse grupo.', { exact: false }))
+  await cap(1).fill('Abertura')
+  await marca(3).focus()
+  await p.keyboard.press(' ')
+  await dialogo.getByRole('checkbox', { name: 'Juntar com o anterior o capítulo 4: Capítulo 4' }).check()
+  await dialogo.locator('.capitulo').nth(1).getByText('Descrição e divisão').click()
+  await campo(dialogo, 'Descrição do capítulo 2: Capítulo 2').fill('Só as portas')
+  await dialogo.getByRole('checkbox', { name: 'Dividir em “Cabos”' }).check()
+  await campo(dialogo, 'Nome da página que começa em Cabos').fill('Cabeamento')
+  await visivel(dialogo.getByText('Capítulos: 299 de 300 marcados'))
+
+  // As edições sobrevivem ao fechar.
+  await botao(dialogo, 'Fechar').click()
+  await abrir()
+  assert.equal(await cap(1).inputValue(), 'Abertura')
+
+  const importarAgora = () => botao(dialogo, 'Importar').click()
+  const falha = dialogo.getByRole('alert')
+  for (const [resposta, textos] of [
+    [[409, { erro: 'já existe um canal com esse nome: escolha outro ou atualize o livro', pode_atualizar: false }], ['escolha outro ou atualize']],
+    [[409, { erro: 'o livro mudou no Lastro', conflitos: [{ pagina: 'Abertura · notas', motivo: 'editada no Lastro' }] }], ['Abertura · notas: editada no Lastro']],
+    [[422, { erro: 'há páginas barradas; nada foi gravado', barradas: [{ pagina: null, linha: 2, motivo: 'senha cadastrada' }] }], ['Página sem título, linha 2: senha cadastrada']],
+    [[422, { erro: 'parece senha', campo: 'canal' }], ['O nome do canal parece conter']],
+    [[422, { erro: 'o grupo está arquivado' }], ['O grupo está arquivado.']],
+    [[409, { erro: 'já existe um canal com esse nome: escolha outro ou atualize o livro', pode_atualizar: true }], ['escolha outro ou atualize']],
+  ]) {
+    respostas.push(resposta)
+    await importarAgora()
+    for (const texto of textos) await visivel(falha.getByText(texto, { exact: false }))
+    assert.equal(await cap(1).inputValue(), 'Abertura', 'o erro perdeu a edição')
+  }
+  await capturar(p, 'livro-erro')
+  // A licença para atualizar é do destino recusado, e só dele.
+  const atualizarLivro = botao(dialogo, 'Atualizar este livro')
+  const grupoNaIa = dialogo.getByRole('combobox', { name: 'Grupo na IA' })
+  assert.equal(await atualizarLivro.count(), 1)
+  await campo(dialogo, 'Nome do canal').fill('outro')
+  assert.equal(await atualizarLivro.count(), 0, 'atualizar sobrou para outro canal')
+  await campo(dialogo, 'Nome do canal').fill('notas')
+  await grupoNaIa.fill('Outro grupo')
+  assert.equal(await atualizarLivro.count(), 0, 'atualizar sobrou para outro grupo')
+  await grupoNaIa.fill('Rascunhos')
+  respostas.push([200, { canal_id: canal.id, grupo_id: 1, novas: 299, atualizadas: 0, iguais: 0 }])
+  atual = null
+  await botao(dialogo, 'Atualizar este livro').click()
+  await dialogo.waitFor({ state: 'detached' })
+  await p.waitForURL(new RegExp(`/canais/${canal.id}$`))
+  await visivel(p.getByRole('heading', { level: 1, name: /notas$/ }))
+  const enviado = pedidos.at(-1)
+  assert.deepEqual([enviado.grupo, enviado.canal, enviado.atualizar], ['Rascunhos', 'notas', true])
+  assert.equal(enviado.capitulos.length, 299)
+  assert.deepEqual(enviado.capitulos.slice(0, 3), [
+    { origem: 0, titulo: 'Abertura' },
+    { origem: 1, descricao: 'Só as portas', dividir: [{ secao: 2, titulo: 'Cabeamento' }] },
+    { origem: 3, juntar: true },
+  ])
+  assert.ok(!JSON.stringify(enviado).includes('começo do capítulo'), 'o texto foi no pedido')
+  // Fechar no meio da gravação e reabrir: um pedido só, e quem reabriu não é levado embora.
+  atual = importacao('pronta', { id: 'b'.repeat(32) })
+  let soltar
+  reterAplicar = new Promise((r) => (soltar = r))
+  respostas.push([200, { canal_id: canal.id, grupo_id: 1, novas: 300, atualizadas: 0, iguais: 0 }])
+  await p.goto('/')
+  await visivel(titulo(p, 'Início'))
+  await abrir()
+  await grupoNaIa.fill('Rascunhos')
+  const gravacoes = pedidos.length
+  const estado = dialogo.getByRole('status').getByRole('heading', { name: 'Importando…' })
+  await importarAgora()
+  await visivel(estado)
+  assert.equal(await estado.evaluate((e) => e === document.activeElement), true, 'o foco se perdeu ao gravar')
+  await botao(dialogo, 'Fechar').click()
+  await abrir()
+  await visivel(estado)
+  assert.equal(await botao(dialogo, 'Importando…').isDisabled(), true)
+  await botao(dialogo, 'Importando…').click({ force: true })
+  assert.equal(pedidos.length, gravacoes + 1, 'mandou gravar de novo')
+  atual = null
+  soltar()
+  await visivel(dialogo.getByText('O livro foi importado.'))
+  assert.equal(new URL(p.url()).pathname, '/', 'o diálogo antigo navegou')
+  reterAplicar = undefined
+
+  // Cancelar um envio que o servidor já recebeu; o registro só aparece depois da primeira consulta.
+  const sha = createHash('sha256').update(arquivo.buffer).digest('hex')
+  const cancelarEnvio = async (depois) => {
+    let largar
+    reterEnvio = new Promise((r) => (largar = r))
+    const chegou = p.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/api/importacoes?'))
+    await escolher()
+    await chegou
+    setTimeout(depois, 700)
+    await botao(dialogo, 'Cancelar').click()
+    return () => (largar(), (reterEnvio = undefined))
+  }
+  apagadas.length = 0
+  let largar = await cancelarEnvio(() => (atual = importacao('convertendo', { id: 'c'.repeat(32), sha256: sha })))
+  await visivel(dialogo.getByLabel(/Arquivo do livro/))
+  assert.deepEqual(apagadas, ['c'.repeat(32)])
+  largar()
+  // A que já existia antes do envio, mesmo sendo do mesmo arquivo, fica.
+  await botao(dialogo, 'Fechar').click()
+  await abrir()
+  await visivel(dialogo.getByLabel(/Arquivo do livro/))
+  atual = importacao('convertendo', { id: 'd'.repeat(32), sha256: sha })
+  apagadas.length = 0
+  largar = await cancelarEnvio(() => {})
+  await visivel(dialogo.getByRole('status').getByText('Convertendo redes.md', { exact: false }))
+  assert.deepEqual(apagadas, [])
+  largar()
+  passo('importar livro: conversor desligado e, simulados, andamento, prévia, edições, erros e gravação')
+}
+
 const modo = process.argv[2]
 const pagina = await sessao()
 try {
-  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado, novo, aberto, config }[modo](pagina)
+  await { 'sem-cofre': semCofre, completo, espera, espacos, gente, teclado, novo, aberto, config, livros }[modo](pagina)
 } catch (e) {
   problemas.push(e.message.split('\n').slice(0, 8).join('\n'))
   await pagina.screenshot({ path: `${CAPTURAS}/falha-${modo}.png` })

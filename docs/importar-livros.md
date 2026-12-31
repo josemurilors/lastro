@@ -1,6 +1,6 @@
 # Importar livros e documentos pela tela: especificação
 
-> **Especificação aprovada em 2026-12-31.** Prontos os passos 1 a 3 da [Ordem](#ordem): a gravação separada do terminal, o conversor (`docker compose --profile livros`) e as [rotas](#rotas). Falta a tela; falta também a auditoria de segurança do passo 3. A primeira entrega traz Markdown, EPUB e PDF com texto; o OCR vem depois, medido com um livro real. Até lá, PDF sem texto é recusado com essa explicação.
+> **Especificação aprovada em 2026-12-31.** Prontos os passos 1 a 4 da [Ordem](#ordem): a gravação separada do terminal, o conversor (`docker compose --profile livros`), as [rotas](#rotas) e a tela. Falta a auditoria de segurança do passo 3, o OCR (passo 5) e medir com um livro real. A tela foi testada no navegador com o conversor desligado e respostas simuladas. A primeira entrega traz Markdown, EPUB e PDF com texto; o OCR vem depois, medido com um livro real. Até lá, PDF sem texto é recusado com essa explicação.
 
 Trazer uma biblioteca pessoal para o Lastro, sem terminal, para a IA usar como referência. O arquivo vira Markdown: **um livro é um canal, um capítulo é uma página**.
 
