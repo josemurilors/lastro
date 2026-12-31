@@ -635,7 +635,7 @@ fn escrever(pasta: &std::path::Path, texto: &str) {
 }
 
 async fn importar(a: &Ambiente, pasta: &std::path::Path) -> Result<(), String> {
-    crate::pacote::importar(&a.estado, pasta, true, Some("todos"))
+    crate::pacote::importar(&a.estado, pasta, true, Some("todos"), "humano", false)
         .await
         .map_err(|e| e.to_string())
 }

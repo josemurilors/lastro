@@ -164,6 +164,27 @@ echo '{' > "$base/json/pacote.json"
 falha "pacote.json" importar "$base/json" --aplicar --quem-ve todos
 [[ $(estado) == "$antes" ]] || morre "pacote recusado gravou algo"
 ok "5: '..', link simbólico, arquivo grande e JSON inválido são recusados sem gravar"
+printf '%sboa\n' $'---\ntitulo: Nota da IA\ndescricao: o que ha\n---\n' > "$base/senha3/usar-ia/b.md"
+sed -i 's|"nome":"ruim"|"nome":"da-ia"|' "$base/senha3/pacote.json"
+falha "quem vê" importar "$base/senha3" --aplicar --espaco ia --quem-ve todos
+certo importar "$base/senha3" --aplicar --espaco ia --pular-barradas
+[[ $saida == *"barrada: usar-ia/a.md, linha 5"* && $saida != *"$CLARA"* ]] || morre "relatório das barradas: $saida"
+[[ $(sql "SELECT g.espaco, d.descricao FROM documentos d JOIN canais c ON c.id = d.canal_id JOIN categorias g ON g.id = c.categoria_id WHERE d.titulo = 'Nota da IA'") == "ia|o que ha" ]] || morre "nota no espaço IA"
+printf '%sSenha: %s\n' "$cabecalho" "$CLARA" > "$base/senha3/usar-ia/b.md"
+certo importar "$base/senha3" --aplicar --espaco ia --pular-barradas
+[[ $saida != *"não está mais no pacote"* ]] || morre "barrada listada como sumida: $saida"
+falha "outro espaço" importar "$base/senha3" --aplicar --pular-barradas --quem-ve todos
+ok "7: espaço IA, descrição e --pular-barradas"
+mkdir -p "$base/cofre/Meus Projetos"
+printf 'solta\n' > "$base/cofre/solta.md"
+printf 'casa\n' > "$base/cofre/Meus Projetos/casa.md"
+printf -- '- [[casa]] — reforma\n' > "$base/cofre/indice.md"
+python3 "$raiz/ferramentas/pasta-para-pacote.py" "$base/cofre" "$base/convertido" --nome cofre --grupo "Cofre" --indice indice.md >> "$base/saidas.log" 2>&1 || morre "conversão da pasta"
+certo importar "$base/convertido" --aplicar --espaco ia
+[[ $(sql "SELECT descricao FROM documentos WHERE titulo = 'Meus Projetos/casa'") == reforma ]] || morre "descrição da pasta convertida"
+certo importar "$base/convertido" --aplicar --espaco ia
+[[ $saida == *"novas: 0; atualizadas: 0; iguais: 2"* ]] || morre "reimportar a pasta convertida: $saida"
+ok "8: pasta convertida entra no espaço IA e reimportar não muda nada"
 [[ $(sql 'SELECT verificar_auditoria() IS NULL, (SELECT count(*) FROM verificar_revisoes())') == 't|0' ]] || morre "cadeia"
 cd "$raiz"
 echo "Aceite do pacote: completo."

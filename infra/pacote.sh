@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Leva conteúdo entre instalações em pastas de Markdown. Contrato em docs/pacote.md.
 #   pacote.sh exportar "<grupo>" <pasta> [--com-restritos]
-#   pacote.sh importar <pasta> [--aplicar] [--quem-ve todos|"<grupo>"]
+#   pacote.sh importar <pasta> [--aplicar] [--quem-ve todos|"<grupo>"] [--espaco ia] [--pular-barradas]
 set -euo pipefail
-uso='uso: pacote.sh exportar "<grupo>" <pasta> [--com-restritos] | importar <pasta> [--aplicar] [--quem-ve <quem>]'
+uso='uso: pacote.sh exportar "<grupo>" <pasta> [--com-restritos] | importar <pasta> [--aplicar] [--quem-ve <quem>] [--espaco ia] [--pular-barradas]'
 case ${1-} in
   exportar)
     [[ $# -ge 3 ]] || { echo "$uso" >&2; exit 2; }

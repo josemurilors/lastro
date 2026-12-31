@@ -2553,13 +2553,13 @@ async fn pacote_com_imagem_mantem_arquivos_ao_reexportar() {
         .encode_image(&image::DynamicImage::new_rgb8(3, 2))
         .unwrap();
     fs::write(entrada.join(format!("_imagens/{com_exif}.jpg")), &jpeg_exif).unwrap();
-    crate::pacote::importar(&a.estado, &entrada, true, Some("todos"))
+    crate::pacote::importar(&a.estado, &entrada, true, Some("todos"), "humano", false)
         .await
         .unwrap();
     crate::pacote::exportar(&a.estado, "Ilustracoes", &primeira, false)
         .await
         .unwrap();
-    crate::pacote::importar(&b.estado, &primeira, true, Some("todos"))
+    crate::pacote::importar(&b.estado, &primeira, true, Some("todos"), "humano", false)
         .await
         .unwrap();
     crate::pacote::exportar(&b.estado, "Ilustracoes", &segunda, false)
@@ -2592,9 +2592,16 @@ async fn pacote_com_imagem_mantem_arquivos_ao_reexportar() {
     assert_eq!(decoder.dimensions(), (2, 3));
     fs::write(primeira.join(format!("_imagens/{com_exif}.jpg")), &jpeg).unwrap();
     for aplicar in [false, true] {
-        let erro = crate::pacote::importar(&b.estado, &primeira, aplicar, Some("todos"))
-            .await
-            .unwrap_err();
+        let erro = crate::pacote::importar(
+            &b.estado,
+            &primeira,
+            aplicar,
+            Some("todos"),
+            "humano",
+            false,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(erro.to_string(), "conflito de imagem no pacote");
     }
     fs::remove_dir_all(raiz).unwrap();
@@ -2605,3 +2612,188 @@ mod tokens;
 
 #[path = "testes_memoria.rs"]
 mod memoria;
+
+/// Pacote de um canal; cada nota é (arquivo, linhas extras do cabeçalho).
+fn pacote_com_notas(raiz: &std::path::Path, nome: &str, notas: &[(&str, &str)]) {
+    std::fs::create_dir_all(raiz.join("notas")).unwrap();
+    let manifesto = json!({ "formato": "lastro-pacote/2", "nome": nome, "grupo": "Cofre",
+        "criado_em": "2026-01-01", "canais": [{ "pasta": "notas", "nome": "notas" }] });
+    std::fs::write(raiz.join("pacote.json"), manifesto.to_string()).unwrap();
+    for (arquivo, extra) in notas {
+        let nota = format!("---\ntitulo: {arquivo}\ntipo: doc\n{extra}---\ntexto de {arquivo}\n");
+        std::fs::write(raiz.join(format!("notas/{arquivo}.md")), nota).unwrap();
+    }
+}
+
+async fn descricoes(a: &Ambiente) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("SELECT titulo, descricao FROM documentos ORDER BY titulo")
+        .fetch_all(&a.raiz)
+        .await
+        .unwrap()
+}
+
+/// Revisões, eventos de importação e `atualizadas` do último.
+async fn retrato_pacote(a: &Ambiente) -> (i64, i64, Option<String>) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM revisoes),
+                (SELECT count(*) FROM auditoria WHERE acao = 'pacote.importado'),
+                (SELECT detalhes ->> 'atualizadas' FROM auditoria
+                 WHERE acao = 'pacote.importado' ORDER BY seq DESC LIMIT 1)",
+    )
+    .fetch_one(&a.raiz)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn pacote_grava_a_descricao_e_vai_e_volta() {
+    use crate::pacote::{exportar, importar};
+    let a = ambiente().await;
+    let b = ambiente().await;
+    let _local_a = Cliente::local(&a).await;
+    let _local_b = Cliente::local(&b).await;
+    let raiz = std::env::temp_dir().join(format!("lastro-descricao-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raiz);
+    let (entrada, primeira, segunda) = (raiz.join("e"), raiz.join("p"), raiz.join("s"));
+    std::fs::create_dir_all(&primeira).unwrap();
+    std::fs::create_dir_all(&segunda).unwrap();
+    let gravar = async |extra: &str| {
+        pacote_com_notas(&entrada, "desc", &[("um", extra), ("dois", "")]);
+        importar(&a.estado, &entrada, true, Some("todos"), "humano", false)
+            .await
+            .unwrap();
+    };
+    let um = |d: Option<&str>| {
+        vec![
+            ("dois".to_string(), None),
+            ("um".to_string(), d.map(str::to_string)),
+        ]
+    };
+    gravar("descricao: primeira linha\n").await;
+    assert_eq!(descricoes(&a).await, um(Some("primeira linha")));
+    let antes = retrato_pacote(&a).await;
+    gravar("descricao: primeira linha\n").await;
+    assert_eq!(retrato_pacote(&a).await, antes);
+    gravar("descricao: outra\n").await;
+    assert_eq!(descricoes(&a).await, um(Some("outra")));
+    assert_eq!(
+        retrato_pacote(&a).await,
+        (antes.0, antes.1 + 1, Some("1".into()))
+    );
+
+    exportar(&a.estado, "Cofre", &primeira, false)
+        .await
+        .unwrap();
+    importar(&b.estado, &primeira, true, Some("todos"), "humano", false)
+        .await
+        .unwrap();
+    exportar(&b.estado, "Cofre", &segunda, false).await.unwrap();
+    assert_eq!(descricoes(&b).await, um(Some("outra")));
+    for entrada in std::fs::read_dir(primeira.join("notas")).unwrap() {
+        let nome = entrada.unwrap().file_name();
+        assert_eq!(
+            std::fs::read(primeira.join("notas").join(&nome)).unwrap(),
+            std::fs::read(segunda.join("notas").join(&nome)).unwrap()
+        );
+    }
+
+    // Conflito não recebe descrição nova.
+    let nota = "---\ntitulo: um\ntipo: doc\ndescricao: nunca\n---\nmudou no pacote\n";
+    sqlx::query("UPDATE origens SET hash = 'outro' WHERE caminho = 'notas/um.md'")
+        .execute(&a.raiz)
+        .await
+        .unwrap();
+    std::fs::write(entrada.join("notas/um.md"), nota).unwrap();
+    importar(&a.estado, &entrada, true, None, "humano", false)
+        .await
+        .unwrap();
+    assert_eq!(descricoes(&a).await, um(Some("outra")));
+    std::fs::remove_dir_all(raiz).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn pacote_barrado_pela_descricao_e_pular_barradas() {
+    use crate::pacote::importar;
+    let a = ambiente().await;
+    let _local = Cliente::local(&a).await;
+    let raiz = std::env::temp_dir().join(format!("lastro-barradas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raiz);
+    let longa = format!("descricao: {}\n", "a".repeat(161));
+    let limite = format!("descricao: {}\n", "a".repeat(160));
+    for ruim in [
+        longa.as_str(),
+        "descricao: Senha: Clara-99\n",
+        "descricao: x ||Oculta-99||\n",
+    ] {
+        pacote_com_notas(&raiz, "barra", &[("boa", &limite), ("ruim", ruim)]);
+        let erro = importar(&a.estado, &raiz, true, Some("todos"), "humano", false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(erro.contains("barrado"), "{ruim}: {erro}");
+        assert!(descricoes(&a).await.is_empty());
+    }
+    importar(&a.estado, &raiz, true, Some("todos"), "humano", true)
+        .await
+        .unwrap();
+    let gravadas = vec![("boa".to_string(), Some("a".repeat(160)))];
+    assert_eq!(descricoes(&a).await, gravadas);
+    // A já importada que passa a ser barrada fica como está.
+    pacote_com_notas(&raiz, "barra", &[("boa", "descricao: Senha: Clara-99\n")]);
+    importar(&a.estado, &raiz, true, None, "humano", true)
+        .await
+        .unwrap();
+    assert_eq!(descricoes(&a).await, gravadas);
+    let eventos: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auditoria WHERE acao = 'texto.barrado'")
+            .fetch_one(&a.raiz)
+            .await
+            .unwrap();
+    assert_eq!(eventos, 5);
+    std::fs::remove_dir_all(raiz).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn pacote_entra_no_espaco_ia_sem_misturar() {
+    use crate::pacote::importar;
+    let a = ambiente().await;
+    let _local = Cliente::local(&a).await;
+    let raiz = std::env::temp_dir().join(format!("lastro-ia-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raiz);
+    pacote_com_notas(&raiz.join("h"), "de-gente", &[("um", "")]);
+    pacote_com_notas(&raiz.join("i"), "da-ia", &[("dois", "descricao: d\n")]);
+    let (h, i) = (raiz.join("h"), raiz.join("i"));
+    importar(&a.estado, &h, true, Some("todos"), "humano", false)
+        .await
+        .unwrap();
+    assert!(
+        importar(&a.estado, &i, true, Some("todos"), "ia", false)
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        importar(&a.estado, &i, true, None, "ia", false)
+            .await
+            .unwrap();
+    }
+    let grupos: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT g.espaco, quem_ve(g.id, NULL), count(d.id) FROM categorias g
+         JOIN canais c ON c.categoria_id = g.id JOIN documentos d ON d.canal_id = c.id
+         WHERE g.nome = 'Cofre' GROUP BY g.id, g.espaco ORDER BY g.espaco",
+    )
+    .fetch_all(&a.raiz)
+    .await
+    .unwrap();
+    assert_eq!(grupos, [("humano".into(), None, 1), ("ia".into(), None, 1)]);
+    for (pasta, quem, espaco) in [(&i, Some("todos"), "humano"), (&h, None, "ia")] {
+        let erro = importar(&a.estado, pasta, true, quem, espaco, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(erro.contains("outro espaço"), "{erro}");
+    }
+    std::fs::remove_dir_all(raiz).unwrap();
+}

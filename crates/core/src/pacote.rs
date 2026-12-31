@@ -10,6 +10,8 @@ pub struct Cabecalho {
     /// `doc`, `runbook` ou `registro`.
     pub tipo: String,
     pub revisar_em: Option<String>,
+    /// Uma linha, até 160 bytes.
+    pub descricao: Option<String>,
 }
 
 /// Separa cabeçalho e texto. O texto volta byte a byte; o último item são as linhas (a partir
@@ -22,6 +24,7 @@ pub fn ler(arquivo: &str) -> Result<(Cabecalho, &str, Vec<usize>), String> {
     }
     let mut posicao = abre.len();
     let (mut titulo, mut tipo, mut revisar_em) = (None, None, None);
+    let mut descricao: Option<String> = None;
     let mut desconhecidas = Vec::new();
     for (i, linha) in linhas.enumerate() {
         posicao += linha.len();
@@ -39,7 +42,11 @@ pub fn ler(arquivo: &str) -> Result<(Cabecalho, &str, Vec<usize>), String> {
                 titulo,
                 tipo,
                 revisar_em,
+                descricao: descricao.filter(|d| !d.is_empty()),
             };
+            if cabecalho.descricao.as_ref().is_some_and(|d| d.len() > 160) {
+                return Err("descricao passa de 160 bytes".into());
+            }
             return Ok((cabecalho, &arquivo[posicao..], desconhecidas));
         }
         let (chave, valor) = linha
@@ -50,13 +57,14 @@ pub fn ler(arquivo: &str) -> Result<(Cabecalho, &str, Vec<usize>), String> {
             "titulo" => titulo = Some(valor),
             "tipo" => tipo = Some(valor),
             "revisar_em" => revisar_em = Some(valor),
+            "descricao" => descricao = Some(valor),
             _ => desconhecidas.push(i + 2),
         }
     }
     Err("cabeçalho sem o --- final".into())
 }
 
-/// Monta o arquivo que `ler` entende. Título e `revisar_em` viram uma linha, sem pontas vazias.
+/// Monta o arquivo que `ler` entende. Título, `revisar_em` e `descricao` viram uma linha, sem pontas vazias.
 pub fn escrever(c: &Cabecalho, texto: &str) -> String {
     let linha = |s: &str| s.replace(['\r', '\n'], " ").trim().to_string();
     let revisar = c
@@ -64,8 +72,13 @@ pub fn escrever(c: &Cabecalho, texto: &str) -> String {
         .as_ref()
         .map(|r| format!("revisar_em: {}\n", linha(r)))
         .unwrap_or_default();
+    let descricao = c
+        .descricao
+        .as_ref()
+        .map(|d| format!("descricao: {}\n", linha(d)))
+        .unwrap_or_default();
     format!(
-        "---\ntitulo: {}\ntipo: {}\n{revisar}---\n{texto}",
+        "---\ntitulo: {}\ntipo: {}\n{revisar}{descricao}---\n{texto}",
         linha(&c.titulo),
         c.tipo
     )
@@ -193,6 +206,18 @@ mod testes {
     }
 
     #[test]
+    fn descricao_vai_ate_160_bytes() {
+        let nota = |d: &str| format!("---\ntitulo: a\ndescricao: {d}\n---\nx");
+        let no_limite = "é".repeat(80);
+        assert_eq!(
+            ler(&nota(&no_limite)).unwrap().0.descricao,
+            Some(no_limite.clone())
+        );
+        assert!(ler(&nota(&format!("{no_limite}a"))).is_err());
+        assert_eq!(ler(&nota("")).unwrap().0.descricao, None);
+    }
+
+    #[test]
     fn aponta_senha_as_claras() {
         // Os casos de web/testes/blocos.test.ts, mais o aviso que a exportação escreve.
         let md = "Senha: abc\n- PIN do cofre: 12\nsenha: ||x||\nSenha: {{secret:0a1b2c3d}}\n```\nsenha: y\n```";
@@ -209,9 +234,10 @@ mod testes {
             titulo in "[a-zA-Zá:|#-][a-zA-Z0-9á :|#-]{0,40}[a-z0-9]",
             tipo in prop::sample::select(vec!["doc", "runbook", "registro"]),
             revisar_em in prop::option::of("[0-9]{4}-[0-9]{2}"),
+            descricao in prop::option::of("[a-zá][a-z0-9á :|#-]{0,40}[a-z0-9]"),
             texto in "(?s).{0,200}",
         ) {
-            let c = Cabecalho { titulo, tipo: tipo.into(), revisar_em };
+            let c = Cabecalho { titulo, tipo: tipo.into(), revisar_em, descricao };
             let arquivo = escrever(&c, &texto);
             let (lido, corpo, desconhecidas) = ler(&arquivo).unwrap();
             prop_assert_eq!(lido, c);

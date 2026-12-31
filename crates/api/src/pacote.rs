@@ -66,11 +66,20 @@ pub async fn executar(cfg: Config, args: &[&str]) -> Result<(), Falha> {
         }
         ["importar", pasta, opcoes @ ..] => {
             let (mut aplicar, mut quem_ve, mut resto) = (false, None, opcoes);
+            let (mut espaco, mut pular) = ("humano", false);
             loop {
                 resto = match resto {
                     [] => break,
                     ["--aplicar", r @ ..] => {
                         aplicar = true;
+                        r
+                    }
+                    ["--pular-barradas", r @ ..] => {
+                        pular = true;
+                        r
+                    }
+                    ["--espaco", e @ ("ia" | "humano"), r @ ..] => {
+                        espaco = e;
                         r
                     }
                     ["--quem-ve", quem, r @ ..] => {
@@ -80,7 +89,8 @@ pub async fn executar(cfg: Config, args: &[&str]) -> Result<(), Falha> {
                     _ => return Err("opção desconhecida".into()),
                 };
             }
-            importar(&estado, Path::new(pasta), aplicar, quem_ve).await
+            let pasta = Path::new(pasta);
+            importar(&estado, pasta, aplicar, quem_ve, espaco, pular).await
         }
         _ => Err("uso: lastro pacote exportar <grupo> <pasta> | importar <pasta>".into()),
     }
@@ -197,8 +207,9 @@ pub(crate) async fn exportar(
         }
     }
     let ids: Vec<i64> = canais.iter().map(|c| c.0).collect();
-    let documentos: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
-        "SELECT d.id, d.canal_id, d.tipo, r.titulo, r.conteudo FROM documentos d
+    type Exportado = (i64, i64, String, String, String, Option<String>);
+    let documentos: Vec<Exportado> = sqlx::query_as(
+        "SELECT d.id, d.canal_id, d.tipo, r.titulo, r.conteudo, d.descricao FROM documentos d
          JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
          WHERE d.canal_id = ANY($1) AND d.arquivado_em IS NULL ORDER BY d.id",
     )
@@ -236,7 +247,7 @@ pub(crate) async fn exportar(
             pasta = format!("{base}-{n}");
         }
         for (posicao, d) in documentos.iter().filter(|d| d.1 == *canal).enumerate() {
-            let (id, _, tipo, titulo, conteudo) = d;
+            let (id, _, tipo, titulo, conteudo, descricao) = d;
             let antes = origens.get(id);
             let caminho = match antes.filter(|o| o.0.split('/').next() == Some(&pasta)) {
                 Some(o) => o.0.clone(),
@@ -252,10 +263,19 @@ pub(crate) async fn exportar(
                 }
             };
             let texto = redigir(conteudo, &rotulos);
+            let descricao = descricao.as_ref().map(|d| redigir(d, &rotulos));
+            if let Some(d) = &descricao {
+                if d.len() > 160 {
+                    problemas.push(format!("{caminho}: descrição passa de 160 bytes"));
+                } else if let Some((_, motivo)) = barrado(estado, d).await? {
+                    problemas.push(format!("{caminho}, descrição: {motivo}"));
+                }
+            }
             let cabecalho = Cabecalho {
                 titulo: titulo.trim().to_string(),
                 tipo: tipo.clone(),
                 revisar_em: antes.and_then(|o| o.1.clone()),
+                descricao,
             };
             if let Some((linha, motivo)) = barrado(estado, &texto).await? {
                 problemas.push(format!("{caminho}, texto linha {linha}: {motivo}"));
@@ -346,6 +366,19 @@ async fn guardar_origem(
     Ok(())
 }
 
+async fn descrever(
+    conexao: &mut PgConnection,
+    documento: i64,
+    descricao: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE documentos SET descricao = $2 WHERE id = $1")
+        .bind(documento)
+        .bind(descricao)
+        .execute(conexao)
+        .await?;
+    Ok(())
+}
+
 async fn auditar(
     conexao: &mut PgConnection,
     ator: i64,
@@ -387,12 +420,15 @@ struct Entrada {
     texto: String,
 }
 
+/// Arquivo que não entra: caminho e a mensagem (linha e motivo, nunca o conteúdo).
+type Barrada = (String, String);
+
 /// Manifesto, informações, avisos e o que impede importar.
 type Lido = (
     Manifesto,
     Vec<Entrada>,
     Vec<String>,
-    Vec<String>,
+    Vec<Barrada>,
     anexos::ImagensPacote,
 );
 
@@ -481,7 +517,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
             let (cabecalho, texto, desconhecidas) = match formato::ler(&arquivo) {
                 Ok(lido) => lido,
                 Err(m) => {
-                    barradas.push(format!("{caminho}: {m}"));
+                    barradas.push((caminho.clone(), format!("{caminho}: {m}")));
                     continue;
                 }
             };
@@ -491,7 +527,18 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
             // As linhas do cabeçalho contam na numeração que a mensagem mostra.
             let antes = arquivo[..arquivo.len() - texto.len()].matches('\n').count();
             let no_cabecalho = &arquivo[..arquivo.len() - texto.len()];
-            let achado = match barrado(estado, no_cabecalho).await? {
+            let mut achado = barrado(estado, no_cabecalho).await?;
+            // Sozinha também: em `descricao: Senha: x` o critério de linha não vê o nome.
+            if let (None, Some(d)) = (achado, &cabecalho.descricao)
+                && let Some((_, motivo)) = barrado(estado, d).await?
+            {
+                let n = no_cabecalho
+                    .lines()
+                    .position(|l| l.trim_start().starts_with("descricao"))
+                    .map_or(1, |i| i + 1);
+                achado = Some((n, motivo));
+            }
+            let achado = match achado {
                 Some(a) => Some(a),
                 None => barrado(estado, texto)
                     .await?
@@ -509,9 +556,11 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
             }
             .medidas();
             if let Some((linha, motivo)) = achado {
-                barradas.push(format!("{caminho}, linha {linha}: {motivo}"));
+                let m = format!("{caminho}, linha {linha}: {motivo}");
+                barradas.push((caminho, m));
             } else if medidas.is_err() {
-                barradas.push(format!("{caminho}: título longo demais"));
+                let m = format!("{caminho}: título longo demais");
+                barradas.push((caminho, m));
             } else {
                 entradas.push(Entrada {
                     caminho,
@@ -522,6 +571,8 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
             }
         }
     }
+    // Imagem de nota barrada não é conferida nem gravada.
+    imagens.retain(|_, (dono, ..)| entradas.iter().any(|e| e.caminho == *dono));
     Ok((manifesto, entradas, avisos, barradas, imagens))
 }
 
@@ -530,7 +581,12 @@ pub(crate) async fn importar(
     raiz: &Path,
     aplicar: bool,
     quem_ve: Option<&str>,
+    espaco: &str,
+    pular_barradas: bool,
 ) -> Result<(), Falha> {
+    if espaco == "ia" && quem_ve.is_some() {
+        return Err("o espaço IA não tem quem vê: tire o --quem-ve".into());
+    }
     let (manifesto, entradas, avisos, mut barradas, mut imagens) = ler_pacote(estado, raiz).await?;
     let autor = sessao::autor_local(estado).await?;
     // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
@@ -552,9 +608,10 @@ pub(crate) async fn importar(
     let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
     let grupo: Option<(i64, Option<String>, bool)> = sqlx::query_as(
         "SELECT id, quem_ve(id, NULL), arquivada_em IS NOT NULL FROM categorias
-         WHERE espaco = 'humano' AND lower(nome) = lower($1)",
+         WHERE espaco = $2 AND lower(nome) = lower($1)",
     )
     .bind(&manifesto.grupo)
+    .bind(espaco)
     .fetch_optional(&mut *m.tx)
     .await?;
     if let Some((_, atual, arquivado)) = &grupo {
@@ -568,6 +625,22 @@ pub(crate) async fn importar(
                 "o grupo já existe com outro \"quem vê\"; a importação não muda permissão".into(),
             );
         }
+    }
+
+    let no_outro: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM origens o JOIN documentos d ON d.id = o.documento_id
+         JOIN canais c ON c.id = d.canal_id JOIN categorias g ON g.id = c.categoria_id
+         WHERE o.pacote = $1 AND g.espaco <> $2)",
+    )
+    .bind(&manifesto.nome)
+    .bind(espaco)
+    .fetch_one(&mut *m.tx)
+    .await?;
+    if no_outro {
+        return Err(
+            "este pacote já foi importado no outro espaço; use o mesmo --espaco ou outro nome de pacote"
+                .into(),
+        );
     }
 
     // O resumo do texto não muda quando trocam só o arquivo de imagem.
@@ -593,6 +666,7 @@ pub(crate) async fn importar(
     let mut novas = Vec::new();
     let (mut atualizadas, mut so_origem) = (Vec::new(), Vec::new());
     let (mut iguais, mut conflitos) = (0, Vec::new());
+    let mut descritas = Vec::new();
     for e in &entradas {
         let origem: Option<(i64, String, Option<String>)> = sqlx::query_as(
             "SELECT documento_id, hash, revisar_em FROM origens WHERE pacote = $1 AND caminho = $2",
@@ -605,16 +679,17 @@ pub(crate) async fn importar(
             novas.push(e);
             continue;
         };
-        let (tipo, titulo, conteudo, numero, arquivado): (String, String, String, i32, bool) =
-            sqlx::query_as(
-                "SELECT d.tipo, r.titulo, r.conteudo, d.revisao_atual, d.arquivado_em IS NOT NULL
+        type Atual = (String, String, String, i32, bool, Option<String>);
+        let (tipo, titulo, conteudo, numero, arquivado, descricao): Atual = sqlx::query_as(
+            "SELECT d.tipo, r.titulo, r.conteudo, d.revisao_atual, d.arquivado_em IS NOT NULL,
+                        d.descricao
                  FROM documentos d
                  JOIN revisoes r ON r.documento_id = d.id AND r.numero = d.revisao_atual
                  WHERE d.id = $1 FOR NO KEY UPDATE OF d",
-            )
-            .bind(documento)
-            .fetch_one(&mut *m.tx)
-            .await?;
+        )
+        .bind(documento)
+        .fetch_one(&mut *m.tx)
+        .await?;
         let d = Documento {
             id: documento,
             tipo,
@@ -627,7 +702,11 @@ pub(crate) async fn importar(
         if arquivado {
             conflitos.push(format!("{}: arquivada no Lastro", e.caminho));
         } else if aqui == la {
-            iguais += 1;
+            if descricao == e.cabecalho.descricao {
+                iguais += 1;
+            } else {
+                descritas.push((e, d.id));
+            }
             if hash_antes != la || revisar_antes != e.cabecalho.revisar_em {
                 so_origem.push((e, d.id, la));
             }
@@ -640,12 +719,17 @@ pub(crate) async fn importar(
                 e.caminho
             ));
         } else if d.tipo != e.cabecalho.tipo {
-            barradas.push(format!("{}: o tipo de uma informação não muda", e.caminho));
+            let m = format!("{}: o tipo de uma informação não muda", e.caminho);
+            barradas.push((e.caminho.clone(), m));
         } else {
             atualizadas.push((e, d, la));
         }
     }
-    let no_pacote: HashSet<&str> = entradas.iter().map(|e| e.caminho.as_str()).collect();
+    let no_pacote: HashSet<&str> = entradas
+        .iter()
+        .map(|e| e.caminho.as_str())
+        .chain(barradas.iter().map(|b| b.0.as_str()))
+        .collect();
     let conhecidas: Vec<String> =
         sqlx::query_scalar("SELECT caminho FROM origens WHERE pacote = $1 ORDER BY caminho")
             .bind(&manifesto.nome)
@@ -659,14 +743,18 @@ pub(crate) async fn importar(
     println!(
         "novas: {}; atualizadas: {}; iguais: {iguais}; em conflito: {}; barradas: {}",
         novas.len(),
-        atualizadas.len(),
+        atualizadas.len() + descritas.len(),
         conflitos.len(),
         barradas.len()
     );
     for e in &novas {
         println!("nova: {}", e.caminho);
     }
-    for (e, ..) in &atualizadas {
+    for e in atualizadas
+        .iter()
+        .map(|a| a.0)
+        .chain(descritas.iter().map(|d| d.0))
+    {
         println!("atualizada: {}", e.caminho);
     }
     for c in &conflitos {
@@ -678,7 +766,7 @@ pub(crate) async fn importar(
     for a in &avisos {
         println!("aviso: {a}");
     }
-    for b in &barradas {
+    for (_, b) in &barradas {
         println!("barrada: {b}");
     }
     if !barradas.is_empty() {
@@ -693,7 +781,9 @@ pub(crate) async fn importar(
             )
             .await?;
         }
-        return Err("nada foi gravado: há arquivo barrado".into());
+        if !pular_barradas {
+            return Err("nada foi gravado: há arquivo barrado".into());
+        }
     }
     if !aplicar {
         println!("nada foi gravado; repita com --aplicar");
@@ -702,6 +792,11 @@ pub(crate) async fn importar(
 
     let categoria = match grupo {
         Some((id, ..)) => id,
+        // Como na tela: grupo da IA não tem lista.
+        None if espaco == "ia" => {
+            canais::validar(&manifesto.grupo, None)?;
+            canais::inserir_categoria(&mut m.tx, &manifesto.grupo, 0, autor, espaco).await?
+        }
         None => {
             let quem = quem_ve
                 .ok_or("grupo novo: diga quem vê com --quem-ve todos ou --quem-ve \"<grupo>\"")?;
@@ -712,7 +807,10 @@ pub(crate) async fn importar(
             id
         }
     };
-    let mut mudou = !(novas.is_empty() && atualizadas.is_empty() && so_origem.is_empty());
+    let mut mudou = !(novas.is_empty()
+        && atualizadas.is_empty()
+        && so_origem.is_empty()
+        && descritas.is_empty());
     let mut destinos = Vec::new();
     for (ordem, c) in (0..).zip(&manifesto.canais) {
         let existente: Option<(i64, bool)> = sqlx::query_as(
@@ -755,6 +853,7 @@ pub(crate) async fn importar(
             &texto(e),
         )
         .await?;
+        descrever(&mut m.tx, id, e.cabecalho.descricao.as_deref()).await?;
         let hash = formato::resumo(&e.cabecalho.titulo, &e.cabecalho.tipo, &e.texto);
         guardar_origem(
             &mut m.tx,
@@ -770,6 +869,7 @@ pub(crate) async fn importar(
         anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         let linhas = documentos::contagem(&d.conteudo, &e.texto).await?;
         documentos::gravar(&mut m.tx, d.id, d.numero, autor, &texto(e), linhas, None).await?;
+        descrever(&mut m.tx, d.id, e.cabecalho.descricao.as_deref()).await?;
         guardar_origem(
             &mut m.tx,
             &manifesto.nome,
@@ -779,6 +879,9 @@ pub(crate) async fn importar(
             e.cabecalho.revisar_em.as_deref(),
         )
         .await?;
+    }
+    for (e, id) in &descritas {
+        descrever(&mut m.tx, *id, e.cabecalho.descricao.as_deref()).await?;
     }
     for (e, id, hash) in &so_origem {
         guardar_origem(
@@ -792,7 +895,7 @@ pub(crate) async fn importar(
         .await?;
     }
     if mudou {
-        let detalhes = json!({ "grupo": manifesto.grupo, "grupo_id": categoria, "novas": novas.len(), "atualizadas": atualizadas.len(), "conflitos": conflitos.len() });
+        let detalhes = json!({ "grupo": manifesto.grupo, "grupo_id": categoria, "novas": novas.len(), "atualizadas": atualizadas.len() + descritas.len(), "conflitos": conflitos.len() });
         auditar(
             &mut m.tx,
             autor,

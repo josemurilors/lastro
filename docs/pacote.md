@@ -35,7 +35,7 @@ revisar_em: 2027-06
 Texto…
 ```
 
-- Cabeçalho: só linhas `chave: valor`, sem aninhar. Obrigatório: `titulo`. `tipo` é `doc` (padrão), `runbook` ou `registro`. `revisar_em` é opcional. Chave desconhecida gera aviso, não erro.
+- Cabeçalho: só linhas `chave: valor`, sem aninhar. Obrigatório: `titulo`. `tipo` é `doc` (padrão), `runbook` ou `registro`. `revisar_em` é opcional. `descricao` é opcional: uma linha de até 160 bytes, usada pelo [mapa da memória](memoria.md). Chave desconhecida gera aviso, não erro.
 - Nomes de pasta e arquivo: minúsculas, números e hífen. A ordem é a de `canais` e, dentro dele, a do nome do arquivo; prefixo como `01-` ordena e não aparece.
 - Ligação entre informações: `[[Título]]`.
 - O caminho (`usar-ia/como-pedir.md`) mais o `nome` do pacote é a identidade: importar de novo atualiza, não duplica.
@@ -53,11 +53,19 @@ Texto…
 
 ## Importar
 `infra/pacote.sh importar <pasta>` só **mostra** o que faria: novas, atualizadas, iguais, em conflito e barradas. `--aplicar` grava.
-- Tudo ou nada: um arquivo barrado impede a gravação inteira.
+- Tudo ou nada: um arquivo barrado impede a gravação inteira. Com `--pular-barradas`, o resto entra e as barradas são listadas (caminho, linha e motivo); a que já tinha sido importada fica como está.
+- `--espaco ia` importa no espaço IA, sem `--quem-ve`. O destino é sempre do comando, nunca do pacote. Um pacote já importado num espaço é recusado no outro.
+- Mudar só a `descricao` não cria revisão. Tirá-la do arquivo apaga a do Lastro. Informação em conflito não recebe a nova.
 - Grupo novo exige dizer quem vê: `--quem-ve todos` ou `--quem-ve "<grupo>"`. O pacote nunca decide permissão.
 - Informação que alguém editou no Lastro depois da última importação é **conflito**: não é sobrescrita e aparece na lista.
 - O que sumiu do pacote não é arquivado; é listado.
-- Entra no espaço Humano, com `liberado_ia` falso, autor da conta que importou, passando pelo mesmo filtro e pela mesma auditoria da tela. Texto de pacote é dado: nada nele é executado.
+- Sem `--espaco`, entra no espaço Humano, com `liberado_ia` falso, autor da conta que importou, passando pelo mesmo filtro e pela mesma auditoria da tela. Texto de pacote é dado: nada nele é executado.
+
+## De uma pasta de notas
+`ferramentas/pasta-para-pacote.py <pasta> <destino vazio> --nome slug --grupo "Nome" [--indice indice.md] [--fora GLOB]...` só lê a origem e monta o pacote; precisa só de Python 3.10+.
+- Canal é a pasta do primeiro nível (`geral` para a raiz); título é o caminho sem `.md`; o texto vai byte a byte.
+- O índice não vira nota: das linhas `- [[nota]] — texto` saem as descrições.
+- Ficam de fora ocultos, links simbólicos, o que não é `.md` e o que passa dos limites (com aviso). O destino é legível só pelo dono; apague depois de importar.
 
 ## Aceite
 1. Exportar, importar em instalação vazia e exportar de novo dá arquivos idênticos.

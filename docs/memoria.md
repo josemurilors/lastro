@@ -86,22 +86,23 @@ Medido em 2026-12-31 com 80 perguntas e 243 notas (1818 trechos), 6 núcleos, m�
 - Primeira indexação: 40 a 46 s em GPU. Em CPU com 6 threads, 24 a 40 trechos por minuto com testes rodando junto; em amostra curta com 3 threads, cerca de 600.
 - `num_ctx` menor e lote maior não mostraram ganho claro em CPU. Os vetores não mudam com o número de threads.
 
+## Importar uma pasta
+
+Uma pasta Markdown vira [pacote](pacote.md#de-uma-pasta-de-notas), com as descrições tiradas do índice, e entra com `importar --espaco ia`. Os arquivos de origem não mudam, e rodar de novo atualiza só o que mudou.
+
 ## Planejado, ainda não implementado
 
 Nada desta seção existe no Lastro.
 
 ### Escrita
-- **Gravar a descrição (planejado).** A coluna existe (até 160 bytes) e o `mapa` a lê; a API ainda não a escreve.
+- **Escrever a descrição pela API (planejado).** Hoje só a [importação de pacote](pacote.md) a grava.
 - **`guardar(texto, tipo, descricao, projeto?, substitui?)` (planejado).** Tipos `decisao`, `solucao`, `medicao`, `fato`. Memórias parecidas voltam para atualizar em vez de duplicar.
 
 ### Segurança (planejado)
 - No servidor, memória não revisada fica fora da busca padrão. No perfil pessoal aparece, marcada.
 
-### Importar e exportar (planejado)
-- Importa uma pasta Markdown sem alterar os arquivos. Rodar de novo atualiza só o que mudou.
-- Exporta para Markdown legível no Obsidian. Os dados nunca ficam presos aqui.
-
-O [pacote Markdown](pacote.md) já tem seu comando próprio.
+### Exportar o espaço IA (planejado)
+- Exporta para Markdown legível no Obsidian. Os dados nunca ficam presos aqui. Hoje o [pacote](pacote.md) só exporta grupos do espaço Humanos.
 
 ### Ordem (planejado)
 1. Identidade e token por IA ([espaços](espacos.md)) (feito).
