@@ -97,6 +97,9 @@ O código, o Compose e o banco são os mesmos; muda o `.env` (veja [.env.example
 
 **AD:** além das variáveis, ponha a senha da conta de leitura em `segredos/senha_ldap` e a CA do domínio (PEM) em `segredos/ldap_ca`. A API confere as contas a cada 5 minutos; AD fora do ar não desativa ninguém.
 
+**Imagens:** `ANEXO_MAX_MB` limita cada imagem em MiB (padrão 10, máximo 64).
+`ANEXOS_TOTAL_MB` limita o armazenamento em MiB (padrão 5000).
+
 ## 3. Arquitetura
 
 ```mermaid

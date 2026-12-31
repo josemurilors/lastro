@@ -3,6 +3,7 @@
 //! `pacote` exporta e importa pastas de Markdown (ver `infra/pacote.sh`).
 
 mod acesso;
+mod anexos;
 mod avisos;
 mod canais;
 mod consultas;
@@ -102,6 +103,8 @@ rotas! {
     "/canais/{id}/informacoes" => get canais::informacoes;
     "/categorias" => post canais::criar_categoria;
     "/categorias/{id}" => put canais::alterar_categoria;
+    "/anexos" => post anexos::enviar;
+    "/anexos/{id}" => get anexos::obter, delete anexos::apagar;
     "/documentos" => get documentos::listar, post documentos::criar;
     "/documentos/{id}" => get documentos::atual;
     "/documentos/{id}/revisoes" => get documentos::historico, post documentos::editar;
@@ -117,6 +120,9 @@ rotas! {
 
 /// Deadlock ou falha de serialização desfazem a transação inteira: o pedido roda mais uma vez.
 async fn repetir_disputa(pedido: Request, proximo: Next) -> Response {
+    if pedido.method() == axum::http::Method::POST && pedido.uri().path() == "/anexos" {
+        return proximo.run(pedido).await;
+    }
     let (partes, corpo) = pedido.into_parts();
     // O mesmo limite que o `Json` do axum aplica.
     let Ok(corpo) = to_bytes(corpo, 2 * 1024 * 1024).await else {
@@ -139,7 +145,8 @@ fn app(estado: Arc<Estado>, estaticos: &Path) -> Router {
         .layer(from_fn(repetir_disputa))
         .layer(map_response(|mut r: Response| async {
             r.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                .entry(header::CACHE_CONTROL)
+                .or_insert(HeaderValue::from_static("no-store"));
             r
         }))
         .with_state(estado);
@@ -295,6 +302,16 @@ async fn servir() -> Result<(), Falha> {
             }
         });
     }
+    let limpeza = estado.clone();
+    tokio::spawn(async move {
+        let mut relogio = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            relogio.tick().await;
+            if let Err(e) = anexos::limpar(&limpeza).await {
+                eprintln!("limpeza de anexos falhou: {e}");
+            }
+        }
+    });
     let estaticos = std::env::var("ESTATICOS").unwrap_or_else(|_| "web/dist".into());
     let porta = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
     axum::serve(porta, app(estado, Path::new(&estaticos))).await?;
@@ -327,9 +344,18 @@ fn gerar_conta_local(login: &str) -> Result<(), Falha> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Falha> {
+fn main() -> Result<(), Falha> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [comando, formato] = args.as_slice()
+        && comando == "tratar-imagem"
+    {
+        return anexos::processo_decoder(formato == "pacote");
+    }
+    executar(args)
+}
+
+#[tokio::main]
+async fn executar(args: Vec<String>) -> Result<(), Falha> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["servir"] => servir().await?,
         ["migrar"] => migrar().await?,

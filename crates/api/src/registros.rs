@@ -27,6 +27,8 @@ const FRASES: &[(&str, &str, &str)] = &[
         "entradas",
         "trocou a própria senha de entrada",
     ),
+    ("anexo.apagado", "documentos", "apagou uma imagem"),
+    ("anexos.cota", "", "atingiu 90% da cota de imagens"),
     ("documento.criado", "documentos", "criou"),
     ("documento.editado", "documentos", "editou"),
     (
@@ -172,6 +174,9 @@ async fn eventos(estado: &Estado, v: &Visao, f: &Filtro, limite: i64) -> Result<
                  WHERE 'documento:' || d.id = a.objeto AND d.canal_id = ANY($4))
                  AND (a.acao <> 'documento.movido'
                       OR (a.detalhes ->> 'de')::bigint = ANY($4) AND (a.detalhes ->> 'para')::bigint = ANY($4))
+               WHEN 'sistema' THEN a.acao = 'anexos.cota' OR $6
+               WHEN 'anexo' THEN EXISTS (SELECT FROM anexos x LEFT JOIN documentos d ON d.id = x.documento_id
+                 WHERE 'anexo:' || x.id = a.objeto AND (d.canal_id = ANY($4) OR (x.documento_id IS NULL AND x.autor_id = $11)))
                WHEN 'segredo' THEN EXISTS (SELECT FROM segredos s WHERE 'segredo:' || s.id = a.objeto
                  AND (s.canal_id IS NULL OR s.canal_id = ANY($4)))
                WHEN 'canal' THEN EXISTS (SELECT FROM unnest($4) c(id) WHERE 'canal:' || c.id = a.objeto)

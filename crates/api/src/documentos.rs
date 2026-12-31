@@ -354,6 +354,7 @@ pub(crate) async fn gravar(
     anterior: &str,
     restaurada_de: Option<i32>,
 ) -> Result<(), sqlx::Error> {
+    crate::anexos::vincular(conexao, documento, autor, &texto.conteudo).await?;
     let linhas = diff::comparar(anterior, &texto.conteudo);
     sqlx::query(
         "INSERT INTO revisoes (documento_id, numero, base_numero, autor_id, titulo, conteudo, resumo,

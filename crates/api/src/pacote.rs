@@ -18,7 +18,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::{
-    Falha, canais,
+    Falha, anexos, canais,
     documentos::{self, Texto, tem_senha},
     erro::Erro,
     estado::{Config, Estado},
@@ -26,7 +26,8 @@ use crate::{
     sessao::{self, Autenticado},
 };
 
-const FORMATO: &str = "lastro-pacote/1";
+const FORMATO: &str = "lastro-pacote/2";
+const FORMATO_ANTIGO: &str = "lastro-pacote/1";
 const TAMANHO: u64 = 256 * 1024;
 const ARQUIVOS: usize = 1000;
 
@@ -160,7 +161,8 @@ struct Documento {
     numero: i32,
 }
 
-async fn exportar(
+/// Exporta o conteúdo atual do grupo e os anexos pertencentes às páginas exportadas.
+pub(crate) async fn exportar(
     estado: &Estado,
     grupo: &str,
     destino: &Path,
@@ -292,6 +294,7 @@ async fn exportar(
     }
     let mut tx = pool.begin().await?;
     for (id, caminho, hash, revisar_em, arquivo) in &arquivos {
+        let arquivo = anexos::exportar(&mut tx, destino, *id, arquivo).await?;
         fs::write(destino.join(caminho), arquivo)?;
         guardar_origem(&mut tx, &nome, caminho, *id, hash, revisar_em.as_deref()).await?;
     }
@@ -385,14 +388,22 @@ struct Entrada {
 }
 
 /// Manifesto, informações, avisos e o que impede importar.
-type Lido = (Manifesto, Vec<Entrada>, Vec<String>, Vec<String>);
+type Lido = (
+    Manifesto,
+    Vec<Entrada>,
+    Vec<String>,
+    Vec<String>,
+    anexos::ImagensPacote,
+);
 
 async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
     let manifesto = ler_arquivo(&raiz.join("pacote.json"), "pacote.json")?;
     let manifesto: Manifesto = serde_json::from_str(&manifesto)
         .map_err(|e| format!("pacote.json inválido na linha {}", e.line()))?;
-    if manifesto.formato != FORMATO {
-        return Err(format!("pacote.json: formato precisa ser {FORMATO}").into());
+    if !matches!(manifesto.formato.as_str(), FORMATO | FORMATO_ANTIGO) {
+        return Err(
+            format!("pacote.json: formato precisa ser {FORMATO} ou {FORMATO_ANTIGO}").into(),
+        );
     }
     if !formato::nome_valido(&manifesto.nome) {
         return Err("pacote.json: nome só com minúsculas, números e hífen".into());
@@ -416,6 +427,7 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
         }
     }
 
+    let mut imagens = HashMap::new();
     let (mut entradas, mut avisos, mut barradas) = (Vec::new(), Vec::new(), Vec::new());
     for e in fs::read_dir(raiz)? {
         let e = e?;
@@ -425,6 +437,9 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
         }
         if e.file_type()?.is_symlink() {
             return Err("há um link simbólico na raiz do pacote".into());
+        }
+        if nome == "_imagens" && manifesto.formato == FORMATO && e.file_type()?.is_dir() {
+            continue;
         }
         if !pastas.contains(&nome) {
             avisos.push("há item na raiz fora do manifesto, ignorado".to_string());
@@ -482,6 +497,11 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
                     .await?
                     .map(|(n, motivo)| (n + antes, motivo)),
             };
+            let texto = if manifesto.formato == FORMATO {
+                anexos::ler_referencias(raiz, texto, &caminho, &mut imagens).await?
+            } else {
+                texto.to_string()
+            };
             let medidas = Texto {
                 titulo: cabecalho.titulo.clone(),
                 conteudo: texto.to_string(),
@@ -497,12 +517,12 @@ async fn ler_pacote(estado: &Estado, raiz: &Path) -> Result<Lido, Falha> {
                     caminho,
                     canal,
                     cabecalho,
-                    texto: texto.to_string(),
+                    texto,
                 });
             }
         }
     }
-    Ok((manifesto, entradas, avisos, barradas))
+    Ok((manifesto, entradas, avisos, barradas, imagens))
 }
 
 pub(crate) async fn importar(
@@ -511,7 +531,7 @@ pub(crate) async fn importar(
     aplicar: bool,
     quem_ve: Option<&str>,
 ) -> Result<(), Falha> {
-    let (manifesto, entradas, avisos, mut barradas) = ler_pacote(estado, raiz).await?;
+    let (manifesto, entradas, avisos, mut barradas, mut imagens) = ler_pacote(estado, raiz).await?;
     let autor = sessao::autor_local(estado).await?;
     // Outra importação do mesmo pacote espera: sem isto, duas criariam tudo em dobro.
     // Mesma fila das permissões: o grupo novo nasce com lista, e duas importações não criam em dobro.
@@ -547,6 +567,25 @@ pub(crate) async fn importar(
             return Err(
                 "o grupo já existe com outro \"quem vê\"; a importação não muda permissão".into(),
             );
+        }
+    }
+
+    // O resumo do texto não muda quando trocam só o arquivo de imagem.
+    let existentes: Vec<(String, Option<String>, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT a.id, o.caminho, a.sha256, a.apagado_em IS NULL
+         FROM anexos a LEFT JOIN origens o ON o.documento_id = a.documento_id AND o.pacote = $1
+         WHERE a.id = ANY($2) FOR UPDATE OF a",
+    )
+    .bind(&manifesto.nome)
+    .bind(imagens.keys().collect::<Vec<_>>())
+    .fetch_all(&mut *m.tx)
+    .await?;
+    for (id, origem, hash, ativa) in existentes {
+        let Some((pagina, _, esperado)) = imagens.remove(&id) else {
+            return Err("origem de imagem ambígua".into());
+        };
+        if !ativa || origem.as_ref() != Some(&pagina) || hash != esperado {
+            return Err("conflito de imagem no pacote".into());
         }
     }
 
@@ -707,6 +746,7 @@ pub(crate) async fn importar(
         resumo: resumo.clone(),
     };
     for e in &novas {
+        anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         let id = documentos::inserir(
             &mut m.tx,
             destinos[e.canal],
@@ -727,6 +767,7 @@ pub(crate) async fn importar(
         .await?;
     }
     for (e, d, hash) in &atualizadas {
+        anexos::importar(&mut m.tx, raiz, autor, (&e.caminho, &e.texto), &imagens).await?;
         documentos::gravar(
             &mut m.tx,
             d.id,

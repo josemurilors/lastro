@@ -1,4 +1,4 @@
-import { createContext, memo, type ReactNode, useContext } from 'react'
+import { createContext, memo, type ReactNode, useContext, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import type { Item, Segredo } from './api'
 import { Link } from './comum'
@@ -36,8 +36,9 @@ function marcas() {
   }
 }
 
-/** Só `http`, `https`, `mailto` e âncora na própria página; o resto perde o endereço. */
-const endereco = (url: string) => (/^(https?:|mailto:|#)/i.test(url) ? url : '')
+/** Anexos só em imagens. Só `http`, `https`, `mailto` e âncora na própria página; o resto perde o endereço. */
+const endereco = (url: string, chave: string) =>
+  chave === 'src' && /^anexo:[a-f0-9]{32}$/.test(url) ? url : (/^(https?:|mailto:|#)/i.test(url) ? url : '')
 
 function Ligacao({ href, children }: { href?: string; children?: ReactNode }) {
   const { documentos, segredos } = useContext(Referencias)
@@ -70,10 +71,19 @@ function Ligacao({ href, children }: { href?: string; children?: ReactNode }) {
   )
 }
 
+function Anexo({ id, alt }: { id: string; alt?: string }) {
+  const [falhou, falhar] = useState(false)
+  return falhou ? <span>imagem indisponível</span> : (
+    <img src={`/api/anexos/${id}`} alt={alt || 'imagem'} style={{ maxWidth: '100%' }} onError={() => falhar(true)} />
+  )
+}
+
 const componentes: Components = {
   a: ({ href, children }) => <Ligacao href={href}>{children}</Ligacao>,
   // Imagem externa avisaria terceiros que o documento foi aberto: vira ligação.
-  img: ({ src, alt }) => <Ligacao href={typeof src === 'string' ? src : undefined}>imagem: {alt || 'sem descrição'}</Ligacao>,
+  img: ({ src, alt }) => typeof src === 'string' && src.startsWith('anexo:')
+    ? <Anexo key={src} id={src.slice(6)} alt={alt} />
+    : <Ligacao href={typeof src === 'string' ? src : undefined}>imagem: {alt || 'sem descrição'}</Ligacao>,
   // O título da página é o h1.
   h1: 'h2',
   h2: 'h3',

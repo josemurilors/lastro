@@ -43,6 +43,8 @@ services:
       ENDERECO_BIND: ${ENDERECO_BIND:-127.0.0.1}
       LASTRO_HOST: ${LASTRO_HOST:-lastro.localhost}
       LASTRO_TLS: ${LASTRO_TLS:-sim}
+      ANEXO_MAX_MB: ${ANEXO_MAX_MB:-10}
+      ANEXOS_TOTAL_MB: ${ANEXOS_TOTAL_MB:-5000}
       LDAP_URL: ${LDAP_URL:-}
       LDAP_BASE: ${LDAP_BASE:-}
       LDAP_CONTA_DN: ${LDAP_CONTA_DN:-}
