@@ -195,6 +195,27 @@ igual "fontes: expurgo durante a gravação não trava os dois" \
 wait "$primeira" || morre "fontes: a gravação deveria passar: $(cat "$tmp/a")"
 igual "fontes: o vínculo recém-gravado sai com o expurgo" "$(app 'SELECT count(*) FROM fontes')" 0
 
+# Link × expurgo do destino: quem grava tem a auditoria e depois pede a página ligada (FK de links).
+app "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES (1, 'doc', $autor)"
+destino=$(app 'SELECT max(id) FROM documentos')
+app "$(rev "$destino" 0 $autor)"
+app "$(rev "$destino" 1 $autor)"
+app "INSERT INTO documentos (canal_id, tipo, criado_por) VALUES (1, 'doc', $autor)"
+origem=$(app 'SELECT max(id) FROM documentos')
+entrar -U lastro_app > "$tmp/a" 2>&1 <<SQL &
+BEGIN; $(rev "$origem" 0 $autor); SELECT pg_sleep(3);
+INSERT INTO links VALUES ($origem, 'destino', $destino); COMMIT;
+SQL
+primeira=$!
+for _ in $(seq 50); do
+  [[ $(q postgres "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]] && break
+  sleep 0.1
+done
+igual "links: expurgo do destino durante a gravação não trava os dois" \
+  "$(dono "SELECT expurgar_revisoes($destino, 1, 1, $autor, 'teste')")" 1
+wait "$primeira" || morre "links: a gravação deveria passar: $(cat "$tmp/a")"
+ok "links: a gravação passa"
+
 antes=$(app 'SELECT count(*) FROM auditoria')
 pids=()
 for i in $(seq 20); do
