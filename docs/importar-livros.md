@@ -1,6 +1,6 @@
 # Importar livros e documentos pela tela: especificação
 
-> **Especificação aprovada em 2026-12-31.** Prontos só os passos 1 e 2 da [Ordem](#ordem): a gravação separada do terminal e o conversor (`docker compose --profile livros`), que nada na tela ou na API usa ainda. A primeira entrega traz Markdown, EPUB e PDF com texto; o OCR vem depois, medido com um livro real. Até lá, PDF sem texto é recusado com essa explicação.
+> **Especificação aprovada em 2026-12-31.** Prontos os passos 1 a 3 da [Ordem](#ordem): a gravação separada do terminal, o conversor (`docker compose --profile livros`) e as [rotas](#rotas). Falta a tela; falta também a auditoria de segurança do passo 3. A primeira entrega traz Markdown, EPUB e PDF com texto; o OCR vem depois, medido com um livro real. Até lá, PDF sem texto é recusado com essa explicação.
 
 Trazer uma biblioteca pessoal para o Lastro, sem terminal, para a IA usar como referência. O arquivo vira Markdown: **um livro é um canal, um capítulo é uma página**.
 
@@ -54,6 +54,7 @@ O tipo é o do conteúdo, nunca o do nome.
 - Ordem do livro mantida. Títulos internos descem para os níveis 2 e 3, que têm âncora e aparecem na busca.
 - Capítulo acima de 256 KB é dividido nas seções, com "(parte 2)".
 - Trecho de mais de 8 KB sem título ganha um: `### Páginas 41 a 44` no PDF, `### Parte 2` nos outros. `abrir` devolve até 12.000 bytes por seção, e a página serve para citar.
+- "Sobre o livro" não traz edição: o conversor não a lê.
 - `descricao` de até 160 bytes com os títulos das seções; sem seções, a primeira frase. Nenhum modelo é chamado. Dá para editar na prévia.
 - As páginas nascem "não revisado", como o resto do espaço IA.
 
@@ -81,10 +82,12 @@ Livro baixado da internet é entrada não confiável, e leitor de PDF é alvo co
 Os valores de PDF e OCR são ponto de partida: medir com livros reais antes de fechar.
 
 ## Onde fica
-- Tabela `importacoes`: id aleatório, autor, nome e SHA-256 do arquivo, estado, resultado em JSON, criada em. Só o autor vê. Some ao importar, ao cancelar ou depois de 24 h.
+- Tabela `importacoes`: id aleatório, autor, nome e SHA-256 do arquivo, estado, resultado em JSON, criada em. Só o autor vê. Some ao importar, ao cancelar ou depois de 24 h. Uma por pessoa.
+- Enquanto converte, o arquivo fica só na memória da API (até 500 MB somados). Se a API reiniciar, a importação fica em `falhou` e pede novo envio.
+- Linha com cara de senha, chave ou `||valor||` é trocada por um marcador antes de a prévia ser gravada. Para pôr o texto certo, edite a página depois de importar.
 - **O arquivo original não é guardado.** Fica o SHA-256 em "Sobre o livro".
-- A gravação usa a do [pacote](pacote.md), com `livro-<id aleatório>` como identidade, guardada no canal: o nome não serve, porque o pacote procura só por identidade e caminho, e dois livros homônimos se misturariam. Atualizar não duplica nem sobrescreve o que foi editado no Lastro.
-- No modo livro, **qualquer conflito ou página barrada cancela a gravação inteira**. O pacote de terminal continua gravando o que dá. Descrição editada no Lastro também conta como conflito; hoje o pacote a sobrescreve. Hoje `importar` lê uma pasta, escreve no terminal e grava como a conta de emergência; precisa receber as entradas e o autor e devolver o resultado. O comando de terminal continua igual.
+- A gravação usa a do [pacote](pacote.md), com `livro-<id aleatório>` como identidade, guardada no canal (`canais.livro`, com o SHA-256 do arquivo; só o mesmo arquivo atualiza): o nome não serve, porque o pacote procura só por identidade e caminho, e dois livros homônimos se misturariam. Atualizar não duplica nem sobrescreve o que foi editado no Lastro.
+- No modo livro, **qualquer conflito ou página barrada cancela a gravação inteira**. O pacote de terminal continua gravando o que dá. Descrição editada no Lastro também conta como conflito; hoje o pacote a sobrescreve. 
 
 ## Quem pode
 - Só administrador, pela tela, e só no espaço IA. Token de IA e token de pessoa são recusados.
@@ -94,12 +97,90 @@ Os valores de PDF e OCR são ponto de partida: medir com livros reais antes de f
 ## Rotas
 | Rota | Faz |
 |---|---|
-| `POST /api/importacoes` | corpo binário; devolve `id` e começa a conversão |
+| `POST /api/importacoes?nome=arquivo.pdf` | corpo binário; devolve `id` e começa a conversão |
 | `GET /api/importacoes/{id}` | estado e prévia |
 | `POST /api/importacoes/{id}/aplicar` | grupo, canal e capítulos escolhidos; grava tudo ou nada |
-| `DELETE /api/importacoes/{id}` | cancela e apaga |
+| `DELETE /api/importacoes/{id}` | cancela e apaga (204) |
 
-Mesma sessão, origem e `x-csrf` das outras escritas.
+- Mesma sessão e `x-csrf` das outras escritas; com cabeçalho `Origin`, ele precisa ser o do próprio Lastro. Só administrador, pela tela: os outros e os tokens recebem 403 ou 401; outro administrador recebe o mesmo 404 de importação inexistente.
+- No lugar de `{id}` vale `atual`, a própria importação (404 se não há): é como a tela reencontra o trabalho depois de fechada.
+- Todo erro é `{"erro": "texto"}`, com os campos a mais indicados abaixo.
+
+### Enviar
+O corpo é o arquivo, com `Content-Length` (o `fetch` com um `File` manda sozinho). Resposta 202:
+
+```json
+{ "id": "32 caracteres hexadecimais" }
+```
+
+| Status | Quando |
+|---|---|
+| 409 `{"erro", "id"}` | já há uma importação sua convertendo ou pronta: mostre-a ou cancele |
+| 422 | arquivo vazio, acima de `LIVRO_MAX_MB` ou sem `Content-Length`; envio seu ainda em andamento |
+| 429 | 20 envios na última hora |
+| 503 | conversor desligado (o texto diz como ligar), ou fila cheia (5 arquivos ou 500 MB) |
+
+### Estado e prévia
+```json
+{
+  "id": "…", "arquivo": "redes.pdf", "sha256": "64 hex",
+  "estado": "convertendo | pronta | falhou",
+  "erro": "só em falhou, senão null",
+  "criado_em": "2026-12-31T12:00:00Z",
+  "previa": {
+    "titulo": "Nome do livro ou null", "autor": "Autor ou null",
+    "avisos": ["capítulos deduzidos…"],
+    "capitulos": [{
+      "origem": 0, "titulo": "Capítulo 1", "descricao": "até 160 bytes", "bytes": 1234,
+      "comeco": "primeiros 300 caracteres",
+      "secoes": [{ "secao": 1, "titulo": "Portas" }],
+      "avisos": ["imagens ficaram de fora"],
+      "retiradas": [{ "linha": 2, "motivo": "linha com cara de senha" }]
+    }]
+  },
+  "mesmo_arquivo": [{ "grupo": "Estante", "canal": "Redes", "canal_id": 7 }]
+}
+```
+
+- `previa` é `null` enquanto converte e quando falha. A tela consulta de tempos em tempos.
+- `retiradas`: a linha já foi trocada por um marcador; o valor não existe mais em lugar nenhum do Lastro.
+- `mesmo_arquivo`: canais que vieram deste arquivo, os únicos que aceitam `atualizar`.
+
+### Aplicar
+```json
+{
+  "grupo": "Estante",
+  "canal": "Redes",
+  "atualizar": false,
+  "capitulos": [
+    { "origem": 0 },
+    { "origem": 1, "titulo": "Outro nome", "descricao": "Outra linha",
+      "dividir": [{ "secao": 1, "titulo": "Portas", "descricao": "opcional" }] },
+    { "origem": 3, "juntar": true }
+  ]
+}
+```
+
+- `grupo`: nome de um grupo do espaço IA; se não existir, é criado. `canal`: o nome do livro, que entra nos títulos.
+- `capitulos`: os escolhidos, em ordem crescente de `origem`; quem não está na lista fica de fora. O texto não vai no pedido.
+- `titulo` e `descricao` são opcionais. `juntar` põe o texto no fim da página anterior da lista. `dividir` começa uma página em cada `secao` citada (ordem crescente).
+- Campo desconhecido é 400.
+
+Resposta 200, e a importação deixa de existir:
+
+```json
+{ "canal_id": 7, "grupo_id": 3, "novas": 12, "atualizadas": 0, "iguais": 0 }
+```
+
+Nas recusas nada é gravado e a prévia continua:
+
+| Status | Corpo |
+|---|---|
+| 409 | `{"erro", "pode_atualizar": true ou false}`: já existe canal com o nome; `true` só se veio do mesmo arquivo |
+| 409 | `{"erro", "conflitos": [{"pagina": "título ou null", "motivo"}]}`: editada, arquivada ou movida no Lastro |
+| 422 | `{"erro", "barradas": [{"pagina", "linha", "motivo"}]}` |
+| 422 | `{"erro"}`: prévia não pronta, lista vazia ou fora de ordem, título vazio, descrição longa, grupo arquivado, ou `atualizar` sem o livro no grupo |
+| 422 | `{"erro", "campo": "grupo" ou "canal"}`: nome com senha ou chave |
 
 ## Ordem
 1. Separar a gravação do pacote do terminal, sem mudar o comportamento.

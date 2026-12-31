@@ -22,7 +22,7 @@ use crate::{
     documentos::{self, Texto, tem_senha},
     erro::Erro,
     estado::{Config, Estado},
-    fila::Mudanca,
+    fila::{self, Mudanca},
     sessao::{self, Autenticado},
 };
 
@@ -156,7 +156,10 @@ fn barrado_no_texto(texto: &str) -> Option<(usize, &'static str)> {
 }
 
 /// Por que o texto não pode atravessar, com a linha. O mesmo critério vale para sair e entrar.
-async fn barrado(estado: &Estado, texto: &str) -> Result<Option<(usize, &'static str)>, Falha> {
+pub(crate) async fn barrado(
+    estado: &Estado,
+    texto: &str,
+) -> Result<Option<(usize, &'static str)>, Falha> {
     if let Some(achado) = barrado_no_texto(texto) {
         return Ok(Some(achado));
     }
@@ -478,6 +481,14 @@ pub(crate) struct Lote {
     pub(crate) barradas: Vec<Barrada>,
     /// Pasta de onde vêm os bytes das imagens, se houver imagens.
     pub(crate) imagens: Option<(PathBuf, anexos::ImagensPacote)>,
+    /// Só da importação pela tela.
+    pub(crate) livro: Option<LivroLote>,
+}
+
+/// O lote é um livro: marca o canal, consome a prévia e audita como livro, na mesma transação.
+pub(crate) struct LivroLote {
+    pub(crate) importacao: String,
+    pub(crate) sha256: Vec<u8>,
 }
 
 pub(crate) struct Opcoes<'a> {
@@ -747,6 +758,7 @@ async fn importar_pacote(
         entradas,
         barradas,
         imagens: Some((raiz.to_path_buf(), imagens)),
+        livro: None,
     };
     let opcoes = Opcoes {
         aplicar,
@@ -849,6 +861,7 @@ pub(crate) async fn gravar(
         entradas,
         mut barradas,
         imagens,
+        livro,
     } = lote;
     let Opcoes {
         aplicar,
@@ -903,6 +916,10 @@ pub(crate) async fn gravar(
         } else {
             "a conta foi desativada".into()
         });
+    }
+
+    if livro.is_some() && !m.ator.administrador {
+        return Err("só administrador importa livro".into());
     }
 
     let quem_ve = quem_ve.map(|q| (q != "todos").then_some(q));
@@ -1185,7 +1202,10 @@ pub(crate) async fn gravar(
             }
         });
     }
-    let resumo = format!("Importado do pacote {nome}");
+    let resumo = match &livro {
+        Some(_) => "Importado de um livro".to_string(),
+        None => format!("Importado do pacote {nome}"),
+    };
     let texto = |e: &Entrada| Texto {
         titulo: e.cabecalho.titulo.clone(),
         conteudo: e.texto.clone(),
@@ -1252,7 +1272,35 @@ pub(crate) async fn gravar(
         )
         .await?;
     }
-    if mudou {
+    if let Some(l) = &livro {
+        for &canal in &destinos {
+            sqlx::query("UPDATE canais SET livro = $2, livro_sha256 = $3 WHERE id = $1")
+                .bind(canal)
+                .bind(&nome)
+                .bind(&l.sha256)
+                .execute(&mut *m.tx)
+                .await?;
+            if mudou {
+                let sha256: String = l.sha256.iter().map(|b| format!("{b:02x}")).collect();
+                let detalhes = json!({ "grupo_id": categoria, "novas": novas.len(),
+                    "atualizadas": r.atualizadas.len(), "sha256": sha256 });
+                let objeto = format!("canal:{canal}");
+                fila::auditar(&mut m.tx, autor, "livro.importado", &objeto, detalhes).await?;
+            }
+        }
+        // Duas aplicações da mesma prévia: a segunda não acha a linha e desfaz tudo.
+        let consumidas = sqlx::query(
+            "DELETE FROM importacoes WHERE id = $1 AND autor_id = $2 AND estado = 'pronta'",
+        )
+        .bind(&l.importacao)
+        .bind(autor)
+        .execute(&mut *m.tx)
+        .await?
+        .rows_affected();
+        if consumidas != 1 {
+            return Err("a importação não existe mais".into());
+        }
+    } else if mudou {
         let detalhes = json!({ "grupo": nome_grupo, "grupo_id": categoria, "novas": novas.len(), "atualizadas": r.atualizadas.len(), "conflitos": r.conflitos.len() });
         auditar(&mut m.tx, autor, "pacote.importado", &nome, detalhes).await?;
     }

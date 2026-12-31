@@ -194,6 +194,9 @@ async fn ambiente_sob(cofre_url: Option<&str>, ajustar: impl FnOnce(&mut Config)
         endereco: Endereco::ler("127.0.0.1", "lastro.localhost", "", Modo::Both).unwrap(),
         codigo: None,
         modelo: None,
+        // Porta sem ninguém: os testes de importação sobem um conversor simulado.
+        conversor: "http://127.0.0.1:1".into(),
+        livro_max: 1024 * 1024,
     };
     ajustar(&mut cfg);
     // Sem AD e sem `conta_local`: instalação nova, sem o que os outros testes preparam.
@@ -1518,6 +1521,14 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         caso(metodo, rota, caminho, corpo, true);
     }
     for (metodo, rota, corpo) in [
+        ("post", "/importacoes", json!({})),
+        ("get", "/importacoes/{id}", Value::Null),
+        ("delete", "/importacoes/{id}", Value::Null),
+        (
+            "post",
+            "/importacoes/{id}/aplicar",
+            json!({ "grupo": "g", "canal": "c", "capitulos": [] }),
+        ),
         ("post", "/anexos", json!({})),
         ("get", "/anexos/{id}", Value::Null),
         ("delete", "/anexos/{id}", json!({"motivo": "teste"})),
@@ -1959,6 +1970,8 @@ fn com_cofre(a: &Ambiente, url: &str) -> Ambiente {
         .unwrap(),
         codigo: None,
         modelo: None,
+        conversor: String::new(),
+        livro_max: 0,
     }));
     Ambiente {
         app: crate::app(estado.clone(), &std::env::temp_dir()),
@@ -1991,6 +2004,8 @@ fn com_outro_arquivo(a: &Ambiente, senha: &str) -> Ambiente {
         .unwrap(),
         codigo: None,
         modelo: None,
+        conversor: String::new(),
+        livro_max: 0,
     }));
     Ambiente {
         app: crate::app(estado.clone(), &std::env::temp_dir()),
@@ -2364,6 +2379,9 @@ mod permissoes;
 
 #[path = "testes_registros.rs"]
 mod registros;
+
+#[path = "testes_importacoes.rs"]
+mod importacoes;
 
 #[path = "testes_telas.rs"]
 mod telas;
@@ -2954,6 +2972,7 @@ async fn livro_grava_tudo_ou_nada() {
             .collect(),
         barradas: Vec::new(),
         imagens: None,
+        livro: None,
     };
     let aplicar = async |l: Lote| -> Resultado {
         let opcoes = Opcoes {

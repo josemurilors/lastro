@@ -45,6 +45,8 @@ services:
       LASTRO_TLS: ${LASTRO_TLS:-sim}
       ANEXO_MAX_MB: ${ANEXO_MAX_MB:-10}
       ANEXOS_TOTAL_MB: ${ANEXOS_TOTAL_MB:-5000}
+      # O mesmo do conversor: a API recusa antes de ler.
+      LIVRO_MAX_MB: ${LIVRO_MAX_MB:-100}
       LDAP_URL: ${LDAP_URL:-}
       LDAP_BASE: ${LDAP_BASE:-}
       LDAP_CONTA_DN: ${LDAP_CONTA_DN:-}

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Conversor de livros no contêiner real (docs/importar-livros.md), numa instalação descartável.
-# Requisitos: Python 3 e as duas imagens (docker compose --profile livros build).
+# Conversor de livros no contêiner real e a importação pela API (docs/importar-livros.md), numa
+# instalação descartável.
+# Requisitos: Python 3, curl e as duas imagens (docker compose --profile livros build).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 base=$(mktemp -d)
@@ -124,12 +125,19 @@ epub("livro.epub", bom)
 epub("bomba.epub", bom | {"a.xhtml": " " * (25 * 1024 * 1024)})
 epub("fora.epub", bom | {"../fora": "x"})
 epub("so-zip.epub", {"a.txt": "x"})
+epub("dois.epub", bom | {
+    "c.opf": '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+    "a.xhtml": "<html><body><h1>Alfa</h1><p>começo do epub</p></body></html>",
+    "b.xhtml": "<html><body><h1>Beta</h1><p>A zarabatana fica no armário azul.</p></body></html>",
+})
+(pasta / "tres.md").write_text("# Abertura\ncomeço\n# Meio\nO protocolo tartaruga usa a porta 4040.\n# Fim\nSenha: Isca-e2e-7731\n")
+(pasta / "homonimo.md").write_text("# Abertura\noutro livro\n# Meio\noutro texto\n")
 PY
 
 cd "$base/i"
 infra/preparar.sh > /dev/null
 printf 'uma-senha-longa-de-teste\n%.0s' 1 2 | infra/conta-local.sh plantao > /dev/null 2>&1
-docker compose up -d --no-build postgres openbao api conversor > /dev/null 2>&1 || morre "compose não subiu"
+docker compose up -d --no-build postgres openbao api conversor caddy > /dev/null 2>&1 || morre "compose não subiu"
 saudavel() { [[ $(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q "$1")") == healthy ]]; }
 for _ in $(seq 60); do saudavel api && saudavel conversor && break; sleep 2; done
 saudavel api && saudavel conversor || morre "api ou conversor sem saúde"
@@ -202,5 +210,87 @@ docker compose exec -T conversor sh -c '! test -e /run/secrets' || morre "há se
 ok "sem banco, cofre, internet, segredo ou porta publicada"
 docker compose exec -T api sh -c '! command -v pdftohtml' > /dev/null || morre "a imagem da API ganhou o Poppler"
 ok "a imagem da API não tem Poppler"
+
+# Pela API e pelo Caddy, como a tela fará (aceite 1, 3, 6 e 9).
+api() { # método rota [opções do curl]; status em $status, JSON em $corpo
+  local metodo=$1 rota=$2 resposta
+  shift 2
+  resposta=$(curl -sk --max-time 60 --resolve lastro.localhost:18446:127.0.0.1 -b "$base/cookies" -c "$base/cookies" \
+    -X "$metodo" -H "x-csrf: ${csrf:-}" -w '\n%{http_code}' "$@" "https://lastro.localhost:18446/api$rota")
+  status=${resposta##*$'\n'}
+  corpo=${resposta%$'\n'*}
+}
+campo() { python3 -I -c 'import json,sys; r=json.load(sys.stdin); print('"$1"')' <<< "$corpo"; }
+json() { api "$1" "$2" -H 'Content-Type: application/json' --data-binary "$3"; }
+json POST /sessao/local '{"login":"plantao","senha":"uma-senha-longa-de-teste"}'
+[[ $status == 200 ]] || morre "entrada: $status $corpo"
+csrf=$(campo 'r["csrf"]')
+
+importar() { # arquivo; id em $id, prévia em $corpo
+  api POST "/importacoes?nome=$1" -H 'Content-Type: application/octet-stream' --data-binary "@$base/f/$1"
+  [[ $status == 202 ]] || morre "envio de $1: $status $corpo"
+  id=$(campo 'r["id"]')
+  for _ in $(seq 120); do
+    api GET "/importacoes/$id"
+    [[ $(campo 'r["estado"]') == convertendo ]] || return 0
+    sleep 1
+  done
+  morre "$1 não terminou"
+}
+aplicar() { # canal atualizar capítulos
+  json POST "/importacoes/$id/aplicar" \
+    "{\"grupo\":\"Estante\",\"canal\":\"$1\",\"atualizar\":$2,\"capitulos\":$3}"
+}
+sql() { docker compose exec -T postgres psql -XtAq -U postgres -d lastro -c "$1"; }
+paginas() { sql "SELECT string_agg(titulo, '|' ORDER BY id) FROM documentos WHERE canal_id = $1"; }
+lembra() { # pergunta trecho
+  json POST /memoria/lembrar "{\"perguntas\":[\"$1\"]}"
+  [[ $status == 200 && $corpo == *"$2"* ]] || morre "lembrar '$1': $status $corpo"
+}
+
+livro_na_estante() { # arquivo canal capítulos páginas-esperadas
+  importar "$1"
+  aplicar "$2" false "$3"
+  [[ $status == 200 ]] || morre "aplicar $1: $status $corpo"
+  canal=$(campo 'r["canal_id"]')
+  [[ $(paginas "$canal") == "$4" ]] || morre "$1: páginas $(paginas "$canal")"
+}
+dois='[{"origem":0},{"origem":1}]'
+tres='[{"origem":0},{"origem":1},{"origem":2}]'
+livro_na_estante sumario.pdf PDF "$dois" 'Sobre o livro · PDF|Primeiro · PDF|Segundo · PDF'
+livro_na_estante dois.epub EPUB "$dois" 'Sobre o livro · EPUB|Alfa · EPUB|Beta · EPUB'
+livro_na_estante tres.md Markdown "$tres" 'Sobre o livro · Markdown|Abertura · Markdown|Meio · Markdown|Fim · Markdown'
+lembra 'palavra partida' 'PDF'
+lembra 'zarabatana armário' 'azul'
+lembra 'protocolo tartaruga' '4040'
+ok "os três formatos viram canal na ordem, e lembrar acha o trecho"
+
+for ruim in senha.pdf corrompido.pdf so-zip.epub html.pdf; do
+  importar "$ruim"
+  [[ $(campo 'r["estado"]') == falhou && -n $(campo 'r["erro"]') ]] || morre "$ruim: $corpo"
+done
+api GET /sessao
+[[ $status == 200 ]] || morre "a API parou de responder"
+ok "arquivo ruim vira falha clara e a API segue"
+
+contagem() { sql "SELECT (SELECT count(*) FROM canais), (SELECT count(*) FROM revisoes)"; }
+antes=$(contagem)
+importar tres.md
+[[ $corpo != *Isca-e2e* && $corpo == *'"retiradas":[{'* ]] || morre "a prévia mostra o valor: $corpo"
+aplicar Markdown false "$tres"
+[[ $status == 409 && $(campo 'r["pode_atualizar"]') == True ]] || morre "mesmo nome: $status $corpo"
+aplicar Markdown true "$tres"
+[[ $status == 200 && $(campo 'r["novas"] + r["atualizadas"]') == 0 && $(contagem) == "$antes" ]] ||
+  morre "atualizar com o mesmo arquivo mudou algo: $status $corpo"
+importar homonimo.md
+aplicar Markdown true "$dois"
+[[ $status == 409 && $(campo 'r["pode_atualizar"]') == False && $(contagem) == "$antes" ]] ||
+  morre "livros homônimos se misturaram: $status $corpo"
+ok "o mesmo livro não muda nada e o homônimo não se mistura"
+
+[[ -z $(sql "SELECT 'x' FROM auditoria a WHERE a::text LIKE '%Isca-e2e%' UNION ALL SELECT 'x' FROM revisoes r WHERE r.conteudo LIKE '%Isca-e2e%'") ]] ||
+  morre "o valor foi gravado"
+if docker compose logs --no-color 2> /dev/null | grep -q Isca-e2e; then morre "o valor foi para o registro"; fi
+ok "linha com cara de senha não entra em página, auditoria nem registro"
 
 echo "Conversor: completo."

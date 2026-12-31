@@ -13,6 +13,7 @@ mod erro;
 mod estado;
 mod fila;
 mod identidade;
+mod importacoes;
 mod ldap;
 mod memoria;
 mod pacote;
@@ -120,6 +121,9 @@ rotas! {
     "/canais/{id}/informacoes" => get canais::informacoes;
     "/categorias" => post canais::criar_categoria;
     "/categorias/{id}" => put canais::alterar_categoria, delete canais::apagar_categoria;
+    "/importacoes" => post importacoes::enviar;
+    "/importacoes/{id}" => get importacoes::obter, delete importacoes::cancelar;
+    "/importacoes/{id}/aplicar" => post importacoes::aplicar;
     "/anexos" => post anexos::enviar;
     "/anexos/{id}" => get anexos::obter, delete anexos::apagar;
     "/documentos" => get documentos::listar, post documentos::criar;
@@ -137,7 +141,9 @@ rotas! {
 
 /// Deadlock ou falha de serialização desfazem a transação inteira: o pedido roda mais uma vez.
 async fn repetir_disputa(pedido: Request, proximo: Next) -> Response {
-    if pedido.method() == axum::http::Method::POST && pedido.uri().path() == "/anexos" {
+    if pedido.method() == axum::http::Method::POST
+        && ["/anexos", "/importacoes"].contains(&pedido.uri().path())
+    {
         return proximo.run(pedido).await;
     }
     let (partes, corpo) = pedido.into_parts();
@@ -298,6 +304,14 @@ fn configurar() -> Result<Config, Falha> {
         endereco,
         codigo,
         modelo: modelo(),
+        conversor: "http://conversor:8081".into(),
+        livro_max: match variavel("LIVRO_MAX_MB").as_str() {
+            "" => 100u64,
+            v => v
+                .parse()
+                .map_err(|_| "LIVRO_MAX_MB precisa ser um número")?,
+        }
+        .saturating_mul(1024 * 1024),
     })
 }
 
@@ -349,6 +363,9 @@ async fn servir() -> Result<(), Falha> {
             }
         });
     }
+    if let Err(e) = importacoes::retomar(&estado).await {
+        eprintln!("não consegui encerrar as importações interrompidas: {e}");
+    }
     tokio::spawn(vetores::manter(estado.clone()));
     let limpeza = estado.clone();
     tokio::spawn(async move {
@@ -357,6 +374,9 @@ async fn servir() -> Result<(), Falha> {
             relogio.tick().await;
             if let Err(e) = anexos::limpar(&limpeza).await {
                 eprintln!("limpeza de anexos falhou: {e}");
+            }
+            if let Err(e) = importacoes::limpar(&limpeza).await {
+                eprintln!("limpeza de importações falhou: {e}");
             }
         }
     });

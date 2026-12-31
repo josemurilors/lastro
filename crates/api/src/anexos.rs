@@ -10,7 +10,7 @@ use axum::{
     Json,
     body::to_bytes,
     extract::{FromRequest, Path, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use image::{
@@ -391,7 +391,7 @@ pub async fn enviar(
     eu: Autenticado,
     pedido: Request,
 ) -> Result<Response, Erro> {
-    conferir_origem(&pedido)?;
+    conferir_origem(pedido.headers())?;
     let autor = eu.sessao.usuario;
     contar_envio(&estado, autor).await?;
     let vaga = vaga()?;
@@ -420,16 +420,13 @@ pub async fn enviar(
     }))).into_response())
 }
 
-fn conferir_origem(pedido: &Request) -> Result<(), Erro> {
-    let Some(origem) = pedido.headers().get(header::ORIGIN) else {
+pub(crate) fn conferir_origem(cabecalhos: &HeaderMap) -> Result<(), Erro> {
+    let Some(origem) = cabecalhos.get(header::ORIGIN) else {
         return Ok(());
     };
     let origem = origem.to_str().map_err(|_| Erro::Proibido)?;
     let (esquema, autoridade) = origem.split_once("://").ok_or(Erro::Proibido)?;
-    let host = pedido
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
+    let host = cabecalhos.get(header::HOST).and_then(|v| v.to_str().ok());
     if !matches!(esquema, "https" | "http") || host != Some(autoridade) {
         return Err(Erro::Proibido);
     }
@@ -502,7 +499,7 @@ pub async fn apagar(
     Path(id): Path<String>,
     pedido: Request,
 ) -> Result<StatusCode, Erro> {
-    conferir_origem(&pedido)?;
+    conferir_origem(pedido.headers())?;
     let Corpo(dados) = Corpo::<Exclusao>::from_request(pedido, &estado).await?;
     let motivo = dados.motivo.trim();
     if motivo.is_empty() || motivo.len() > 500 {

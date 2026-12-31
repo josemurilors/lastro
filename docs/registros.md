@@ -9,6 +9,7 @@ Quem tem o poder `auditoria` ([permissões](permissoes.md)). Evento sobre canal 
 - Uma linha por evento, do mais novo para o mais antigo: hora, pessoa (com "(desativado)" quando for o caso), frase em português e link para o documento, canal ou segredo.
 - A frase diz o que houve: "revelou a senha *rótulo*", não `segredo.revelado`. Ação sem tradução aparece com o nome técnico, nunca some.
 - Filtros: pessoa, tipo (entradas, documentos, senhas, permissões, pacotes, barrados) e período. Ficam no endereço, para compartilhar. Mais antigos sob demanda, por `seq`, sem número total.
+- Importar um livro vira "importou um livro no canal" (`livro.importado`, tipo documentos): leva o canal, as contagens e o SHA-256 do arquivo, sem texto, e só aparece para quem vê o canal.
 - Falhas de entrada seguidas da mesma origem viram uma linha com a contagem, que abre.
 - Nunca mostra senha, valor barrado nem trecho do texto barrado.
 - Baixar em CSV o que está filtrado, até 10.000 linhas; o download vira evento. Célula que começa com `=`, `+`, `-` ou `@` sai neutralizada, para a planilha não executar.

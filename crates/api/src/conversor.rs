@@ -97,7 +97,7 @@ fn limpo(s: &str) -> impl Iterator<Item = char> + '_ {
 }
 
 /// Uma linha só, sem pontas, até 200 caracteres.
-fn titulo_limpo(s: &str) -> String {
+pub(crate) fn titulo_limpo(s: &str) -> String {
     let s: String = limpo(s).collect();
     let junto = s.split_whitespace().collect::<Vec<_>>().join(" ");
     junto.chars().take(200).collect()
@@ -105,7 +105,7 @@ fn titulo_limpo(s: &str) -> String {
 
 /// Impede `||senha||` (fora de cerca, como `ocultos::achar`) e `{{secret:id}}` (em qualquer
 /// lugar) com um espaço de largura zero: o texto continua legível.
-fn quebrar_marcas(texto: &str) -> String {
+pub(crate) fn quebrar_marcas(texto: &str) -> String {
     let mut cerca = None;
     let mut saida = String::with_capacity(texto.len());
     for linha in texto.split_inclusive('\n') {
@@ -186,7 +186,7 @@ fn escapar(texto: &str, codigo: &[Range<usize>]) -> String {
 }
 
 /// O texto do livro é dado: nunca imagem, anexo, segredo ou HTML no Lastro.
-fn neutralizar(texto: &str) -> String {
+pub(crate) fn neutralizar(texto: &str) -> String {
     let mut texto = quebrar_marcas(texto);
     // Escapar muda a leitura (um HTML deixa de esconder uma crase): repete até parar.
     for _ in 0..8 {
@@ -309,7 +309,7 @@ fn dividir(corpo: &str, mut pagina: u32) -> Vec<(String, Vec<String>)> {
 }
 
 /// Uma linha de até 160 bytes: os títulos das seções; sem eles, a primeira frase.
-fn descrever(titulos: &[String], texto: &str) -> String {
+pub(crate) fn descrever(titulos: &[String], texto: &str) -> String {
     let mut d = titulos.join("; ");
     if d.is_empty() {
         let linha = texto

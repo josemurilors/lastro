@@ -1475,6 +1475,8 @@ mod conferencia {
             .unwrap(),
             codigo: None,
             modelo: None,
+            conversor: String::new(),
+            livro_max: 0,
         }));
         let outro = Cliente {
             app: crate::app(estado, &dir),

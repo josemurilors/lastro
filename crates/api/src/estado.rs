@@ -38,6 +38,9 @@ pub struct Config {
     pub codigo: Option<String>,
     /// `None`: memória só por texto.
     pub modelo: Option<Modelo>,
+    /// Endereço do conversor de livros e maior arquivo aceito, em bytes.
+    pub conversor: String,
+    pub livro_max: u64,
 }
 
 pub struct Estado {
@@ -51,6 +54,8 @@ pub struct Estado {
     /// Escritas por IA, na última hora.
     // shortcut: em memória; reiniciar zera a contagem.
     pub(crate) escritas: Mutex<HashMap<i64, Vec<Instant>>>,
+    /// Conversões de livro em andamento.
+    pub(crate) importacoes: crate::importacoes::Fila,
 }
 
 impl Estado {
@@ -62,6 +67,7 @@ impl Estado {
             recusas: Default::default(),
             pedidos: Default::default(),
             escritas: Default::default(),
+            importacoes: Default::default(),
         }
     }
 }

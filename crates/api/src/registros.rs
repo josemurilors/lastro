@@ -35,6 +35,11 @@ const FRASES: &[(&str, &str, &str)] = &[
         "entradas",
         "trocou a própria senha de entrada",
     ),
+    (
+        "livro.importado",
+        "documentos",
+        "importou um livro no canal",
+    ),
     ("anexo.apagado", "documentos", "apagou uma imagem"),
     ("anexos.cota", "", "atingiu 90% da cota de imagens"),
     ("documento.criado", "documentos", "criou"),

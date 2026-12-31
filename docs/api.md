@@ -17,6 +17,7 @@ Tudo em `/api`, JSON, cookie de sessão (`__Host-` com HTTPS) e cabeçalho `x-cs
 | `GET /memoria/mapa`, `/memoria/abrir`; `POST /memoria/lembrar` | [memória para IAs](memoria.md): mapa, abrir uma nota e buscar por trecho |
 | `POST /memoria/guardar` | [guardar](memoria.md#guardar) uma nota com fontes; só token de IA |
 | `POST /anexos`; `GET`, `DELETE /anexos/{id}` | enviar, ler e apagar imagem |
+| `POST /importacoes`; `GET`, `DELETE /importacoes/{id}`; `POST /importacoes/{id}/aplicar` | [importar livro](importar-livros.md#rotas): enviar, ver a prévia, cancelar e gravar. Só administrador, pela tela |
 | `/segredos`, `/segredos/{id}/valor`, `/revelar` | cofre |
 | `GET /feed`, `/usuarios`, `/auditoria` | novidades, pessoas, auditoria (poder `auditoria`) |
 | `/auditoria/{pessoas,sistema,integridade,csv}` | filtros, estado, cadeia e CSV da tela Registros |
