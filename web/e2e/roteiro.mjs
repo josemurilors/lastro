@@ -683,6 +683,28 @@ async function teclado(p) {
   await visivel(titulo(p, 'Porta 12 com perda de pacotes'))
   passo('só teclado: achar uma página pela busca')
 
+  // O trecho aparece no resultado e Enter abre já na seção; de novo, com a página aberta.
+  for (const termo of ['console', 'console']) {
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await tecla('Control+k')
+    await busca(p).fill(termo)
+    const opcao = p.getByRole('option', { name: /Reinício do switch.*Passos/ })
+    await visivel(opcao)
+    assert.equal(await opcao.locator('mark').first().innerText(), 'console')
+    await capturar(p, 'busca-trecho')
+    // Janela baixa: a seção só aparece se a página rolar até ela.
+    await p.setViewportSize({ width: 1440, height: 260 })
+    await p.evaluate(() => document.querySelector('.leitura').scrollTo(0, 0))
+    await tecla('Enter')
+    await p.waitForURL(/\/documentos\/\d+#passos$/)
+    await p.waitForFunction(() => {
+      const h = document.getElementById('passos')?.getBoundingClientRect()
+      return h && h.top >= 0 && h.bottom <= innerHeight && document.querySelector('.leitura').scrollTop > 0
+    })
+  }
+  await p.setViewportSize({ width: 1440, height: 900 })
+  passo('busca mostra o trecho e abre na seção')
+
   // Pelo índice do canal.
   await tecla('Control+k')
   await digitar('switches')

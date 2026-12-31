@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use lastro_core::{diff, ocultos, sanitizador, wikilinks};
+use lastro_core::{diff, ocultos, sanitizador, secoes, wikilinks};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -737,6 +737,65 @@ pub struct Filtro {
     catalogo: Option<bool>,
 }
 
+/// Resultados que levam trecho: os que a tela de busca mostra.
+const COM_TRECHO: usize = 20;
+
+/// Põe em cada resultado o trecho que mais casa e a seção dele. Fica sem trecho o que só casou no
+/// título ou ainda não foi indexado. `\u{1}` e `\u{2}` cercam os termos achados.
+async fn por_trechos(estado: &Estado, q: &str, itens: &mut [Value]) -> Result<(), Erro> {
+    let ids: Vec<i64> = itens
+        .iter()
+        .take(COM_TRECHO)
+        .filter_map(|i| i["id"].as_i64())
+        .collect();
+    let achados: Vec<(i64, i32, String, String)> = sqlx::query_as(
+        r"WITH p AS (
+            SELECT websearch_to_tsquery('pt_sem_acento', $2) AS consulta,
+                   tsvector_to_array(to_tsvector('pt_sem_acento', $2)) AS termos
+          )
+          SELECT d.id, t.secao, r.conteudo,
+                 ts_headline('pt_sem_acento',
+                   regexp_replace(regexp_replace(
+                     convert_from(substring(convert_to(r.conteudo, 'UTF8') FROM t.inicio + 1 FOR t.fim - t.inicio), 'UTF8'),
+                     '\{\{secret:[0-9a-f]{8}\}\}', '•••', 'g'),
+                     '^#{1,6}\s+|\*\*|`+|\[\[|\]\]', '', 'gn'),
+                   p.consulta,
+                   'MaxWords=24, MinWords=12, StartSel=' || chr(1) || ', StopSel=' || chr(2))
+          FROM p CROSS JOIN documentos d
+          JOIN revisoes r ON (r.documento_id, r.numero) = (d.id, d.revisao_atual)
+          CROSS JOIN LATERAL (
+            SELECT m.inicio, m.fim, m.secao FROM memoria_trechos m
+            WHERE (m.documento_id, m.revisao) = (d.id, d.revisao_atual) AND m.termos && p.termos
+            ORDER BY (SELECT count(*) FROM unnest(p.termos) x WHERE x = ANY(m.termos)) DESC, m.inicio
+            LIMIT 1
+          ) t
+          WHERE d.id = ANY($1) AND r.expurgada_em IS NULL",
+    )
+    .bind(ids)
+    .bind(q)
+    .fetch_all(&estado.cfg.pool)
+    .await?;
+    for (id, secao, conteudo, trecho) in achados {
+        let Some(item) = itens.iter_mut().find(|i| i["id"] == id) else {
+            continue;
+        };
+        item["trecho"] = json!(trecho);
+        // Só `#` a `###` têm âncora na página; um título repetido leva quantos iguais vêm antes.
+        let secoes = secoes::cortar(&conteudo);
+        let titulos: Vec<&str> = secoes
+            .iter()
+            .take(secao as usize + 1)
+            .filter(|s| !s.titulo.is_empty() && !s.texto.trim_start().starts_with("####"))
+            .map(|s| s.titulo)
+            .collect();
+        if let Some((ultimo, antes)) = titulos.split_last() {
+            let iguais = antes.iter().filter(|t| *t == ultimo).count();
+            item["secao"] = json!({ "titulo": ultimo, "iguais_antes": iguais });
+        }
+    }
+    Ok(())
+}
+
 /// Lista até 200 resultados ou o catálogo completo de páginas visíveis sem filtros.
 pub async fn listar(
     State(estado): State<Arc<Estado>>,
@@ -746,7 +805,7 @@ pub async fn listar(
     let visao = Visao::de(&estado, &eu.sessao).await?;
     let q = f.q.filter(|q| !q.trim().is_empty());
     let completo = f.catalogo == Some(true) && q.is_none() && f.tipo.is_none() && f.canal.is_none();
-    let itens: Value = sqlx::query_scalar(
+    let mut itens: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(item), '[]') FROM (
            SELECT jsonb_build_object(
              'id', d.id, 'tipo', d.tipo, 'canal_id', d.canal_id, 'espaco', g.espaco, 'titulo', d.titulo,
@@ -763,13 +822,17 @@ pub async fn listar(
            ORDER BY ts_rank(d.busca, websearch_to_tsquery('pt_sem_acento', coalesce($1, ''))) DESC, r.criada_em DESC
            LIMIT $5) t",
     )
-    .bind(q)
+    .bind(&q)
     .bind(f.tipo)
     .bind(&visao.canais)
     .bind(f.canal)
     .bind((!completo).then_some(200_i64))
     .fetch_one(&estado.cfg.pool)
     .await?;
+    // A IA tem `lembrar`, que omite a nota inteira se houver senha nela.
+    if let (Some(q), false, Some(itens)) = (q, visao.agente, itens.as_array_mut()) {
+        por_trechos(&estado, &q, itens).await?;
+    }
     Ok(Json(json!({ "itens": itens })))
 }
 

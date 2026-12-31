@@ -485,6 +485,8 @@ dialog.busca { width: min(640px, calc(100vw - 24px)); margin-top: 12vh; padding:
 .busca li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 8px; align-items: center; min-height: var(--alvo); padding: 4px 8px; border-radius: var(--raio-2); cursor: pointer; }
 .busca li[aria-selected='true'] { background: var(--destaque-fundo); }
 .busca li small { grid-column: 2; font-size: 12px; line-height: 16px; color: var(--texto-2); }
+.busca li .trecho { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.busca mark { background: none; color: var(--texto); font-weight: 600; }
 .busca > p { margin: 0; padding: 8px 16px; border-top: 1px solid var(--linha); color: var(--texto-3); }
 .organizar h3 { margin: 16px 0 4px; }
 .organizar ul { list-style: none; margin: 0; padding: 0; }

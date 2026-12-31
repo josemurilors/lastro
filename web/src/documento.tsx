@@ -15,7 +15,7 @@ import { useGravar } from './gravar'
 import { Cadeado, Icone } from './icones'
 import { Referencias } from './markdown'
 import { rascunhos, sujo } from './rascunhos'
-import { guardar, ir } from './rota'
+import { guardar, ir, irASecao } from './rota'
 import { Divisor, gravar, Janela, ler, Tela, useGuardado } from './tela'
 
 const CABE_PAINEL = matchMedia('(min-width: 768px)')
@@ -237,6 +237,7 @@ function Indice({ texto }: { texto: string }) {
       n.querySelector('a')!.setAttribute('href', `#${ids[i]}`)
     })
     setTitulos(nos.map((n) => ({ id: n.id, nome: n.textContent ?? '', nivel: Number(n.tagName[1]) })))
+    irASecao()
     const rolagem = document.querySelector('.leitura')!
     const marcar = () => {
       const topo = rolagem.getBoundingClientRect().top + 80

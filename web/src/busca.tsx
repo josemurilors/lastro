@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { api, type Item } from './api'
 import { ESPACOS } from './arvore'
+import { idsDeSecao } from './blocos'
 import { acharCanal, enderecoDo, nomeDoGrupo } from './canais'
 import { Lentos } from './comum'
 import { App } from './contexto'
@@ -8,7 +9,16 @@ import { Icone, type NomeDeIcone } from './icones'
 import { ir } from './rota'
 
 export type Acao = { nome: string; icone: NomeDeIcone; fazer: () => void }
-type Achado = { chave: string; icone: NomeDeIcone; nome: string; caminho: string; para?: string; fazer?: () => void }
+type Achado = { chave: string; icone: NomeDeIcone; nome: string; caminho: string; trecho?: string; para?: string; fazer?: () => void }
+
+/** Endereço da página, já na seção achada. */
+const enderecoDaPagina = ({ id, secao }: Item) =>
+  `/documentos/${id}${secao ? `#${idsDeSecao(Array(secao.iguais_antes + 1).fill(secao.titulo)).at(-1)}` : ''}`
+
+/** O servidor alterna texto comum e termo achado, separados por U+0001 e U+0002. */
+const Trecho = ({ texto }: { texto: string }) => (
+  <small className="trecho">{texto.split(/[\u0001\u0002]/).map((t, i) => (i % 2 ? <mark key={i}>{t}</mark> : t))}</small>
+)
 
 /** `Ctrl+K`: canais, páginas e ações. `Enter` abre; `Ctrl+Enter`, em outra aba. */
 export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) {
@@ -24,7 +34,7 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
     const origem = document.activeElement as HTMLElement | null
     ref.current!.showModal()
     // Quem abriu outra tela segue nela; o foco na árvore engoliria os atalhos de letra.
-    return () => void (navegou.current ? requestAnimationFrame(() => document.getElementById('conteudo')?.focus()) : origem?.focus())
+    return () => void (navegou.current ? requestAnimationFrame(() => document.getElementById('conteudo')?.focus({ preventScroll: true })) : origem?.focus())
   }, [])
   useEffect(() => {
     if (!termo) return
@@ -64,8 +74,9 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
         chave: `d${d.id}`,
         icone: 'pagina',
         nome: `${d.titulo}${d.arquivado_em ? ' (arquivada)' : ''}`,
-        caminho: lugar(d.canal_id),
-        para: `/documentos/${d.id}`,
+        caminho: [lugar(d.canal_id), d.secao?.titulo].filter(Boolean).join(' › '),
+        trecho: d.trecho,
+        para: enderecoDaPagina(d),
       }))
   const daqui: Achado[] = acoes.filter((a) => casa(a.nome)).map((a) => ({ chave: a.nome, icone: a.icone, nome: a.nome, caminho: 'Ação', fazer: a.fazer }))
   const achados = termo ? [...[...canais, ...doTexto].sort((a, b) => posto(a.nome) - posto(b.nome)), ...daqui] : [...daqui, ...canais]
@@ -123,6 +134,7 @@ export function Busca({ acoes, fechar }: { acoes: Acao[]; fechar: () => void }) 
             <Icone n={a.icone} />
             <span>{a.nome}</span>
             <small>{a.caminho}</small>
+            {a.trecho && <Trecho texto={a.trecho} />}
           </li>
         ))}
       </ul>

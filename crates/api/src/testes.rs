@@ -1541,14 +1541,23 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
 
     // Aberta já aqui: os casos abaixo erram senhas do beto até o limite de tentativas.
     let beto_ia = Cliente::ad(&a, "beto").await;
+    // O documento "aberto" tem no corpo, escrito por quem pode, a ligação com o título. Na busca,
+    // ela vem no trecho, sem colchetes e com o termo marcado.
+    let sem_ligacao = |v: &Value| {
+        v.to_string()
+            .to_lowercase()
+            .replace(&format!("[[isca titulo {herda}]]"), "")
+            .replace(
+                &format!(r#""trecho":"\u0001isca\u0002 titulo {herda}""#),
+                "",
+            )
+    };
     for quem in [&beto, &chefe] {
         for (metodo, _, caminho, corpo, alvo) in &casos {
             let (status, v, _) = quem
                 .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
                 .await;
-            // O documento "aberto" tem no corpo, escrito por quem pode, a ligação com o título.
-            let ligacao = format!("[[isca titulo {herda}]]");
-            let resposta = v.to_string().to_lowercase().replace(&ligacao, "");
+            let resposta = sem_ligacao(&v);
             assert!(!resposta.contains("isca"), "{metodo} {caminho}: {resposta}");
             if *alvo {
                 // 428 vem antes de olhar o alvo: igual para o que existe e o que não existe.
@@ -1638,7 +1647,7 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         let (status, v, _) = beto_ia
             .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
             .await;
-        let resposta = v.to_string().to_lowercase();
+        let resposta = sem_ligacao(&v);
         assert!(!resposta.contains("isca"), "{metodo} {caminho}: {resposta}");
         let busca = caminho.starts_with("/documentos?");
         assert!(
@@ -1650,8 +1659,7 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         let (_, v, _) = beto_ia
             .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
             .await;
-        let ligacao = format!("[[isca titulo {herda}]]");
-        let resposta = v.to_string().to_lowercase().replace(&ligacao, "");
+        let resposta = sem_ligacao(&v);
         assert!(
             !resposta.contains("isca") && !resposta.contains("\"espaco\":\"ia\""),
             "{metodo} {caminho}: {resposta}"

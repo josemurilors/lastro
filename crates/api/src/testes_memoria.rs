@@ -731,3 +731,54 @@ async fn memoria_documento_hostil_nao_prende_o_servidor() {
         .unwrap();
     assert!(trechos < 1000, "{trechos}");
 }
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
+async fn busca_da_tela_traz_o_trecho_e_a_secao() {
+    let a = ambiente().await;
+    let admin = confirmado(&a).await;
+    let ana = Cliente::ad(&a, "ana").await;
+    let id = ana
+        .doc(
+            "Rotina do gerador",
+            "Início.\n\n## Passos\n\nLigar a bomba.\n\n## Passos\n\nFechar o **disjuntor** da impressão {{secret:0a1b2c3d}}.\n\n#### Detalhe\n\nConferir o ampérimetro.",
+        )
+        .await;
+    lembrar(&ana, &["gerador"], None).await; // indexa
+    let achar = async |quem: &Cliente, q: &str| {
+        let r = quem.get(&format!("/documentos?q={q}")).await;
+        assert_eq!(r["itens"][0]["id"], id, "{r}");
+        r["itens"][0].clone()
+    };
+    let item = achar(&ana, "disjuntor%20impressao").await;
+    let trecho = item["trecho"].as_str().unwrap();
+    assert!(
+        trecho.contains("\u{1}disjuntor\u{2} da \u{1}impressão\u{2}"),
+        "{trecho:?}"
+    );
+    assert!(
+        !trecho.contains("secret:") && !trecho.contains('#') && !trecho.contains('*'),
+        "{trecho:?}"
+    );
+    assert_eq!(
+        item["secao"],
+        json!({ "titulo": "Passos", "iguais_antes": 1 })
+    );
+    // `####` não tem âncora na página: vale a seção de cima.
+    assert_eq!(achar(&ana, "conferir").await["secao"]["iguais_antes"], 1);
+    // Só no título, e antes da primeira seção.
+    assert_eq!(achar(&ana, "rotina").await.get("trecho"), None);
+    let inicio = achar(&ana, "inicio").await;
+    assert!(
+        inicio["trecho"].is_string() && inicio.get("secao").is_none(),
+        "{inicio}"
+    );
+
+    let (_, ia) = token(&a, &admin, json!({ "nome": "leitora", "quem": "ia" })).await;
+    assert_eq!(chaves(&admin, true, false, &[]).await, 204);
+    let (_, r) = ia
+        .pedir("GET", "/documentos?q=disjuntor", Value::Null)
+        .await;
+    assert_eq!(r["itens"][0]["id"], id, "{r}");
+    assert_eq!(r["itens"][0].get("trecho"), None);
+}

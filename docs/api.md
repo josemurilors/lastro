@@ -12,7 +12,7 @@ Tudo em `/api`, JSON, cookie de sessão (`__Host-` com HTTPS) e cabeçalho `x-cs
 | `POST /primeiro-acesso`, `/sessao/aberta` | criar a primeira conta; abrir sessão no modo `none` |
 | `/canais`, `/categorias`; `GET /canais/{id}/informacoes` | listar (só o visível), administrar, ler um canal |
 | `POST /categorias` com `pai_id`; `DELETE /categorias/{id}` | criar subgrupo (`grupo_leitura: null`); apagar grupo e subgrupos (204; 404, 403, 428 sem senha confirmada, 422 com canal que quem pede não gerencia) |
-| `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler |
+| `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler. Com `q`, os 20 primeiros trazem `trecho` (U+0001 e U+0002 cercam os termos) e `secao`; menos para IA, que usa `lembrar` |
 | `…/{id}/revisoes`, `/diff`, `/restaurar`, `/arquivado`, `/canal` | editar, histórico, comparar, restaurar, arquivar, mover |
 | `GET /memoria/mapa`, `/memoria/abrir`; `POST /memoria/lembrar` | [memória para IAs](memoria.md): mapa, abrir uma nota e buscar por trecho |
 | `POST /anexos`; `GET`, `DELETE /anexos/{id}` | enviar, ler e apagar imagem |

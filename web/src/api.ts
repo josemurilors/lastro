@@ -1,7 +1,7 @@
 export type Espaco = 'humano' | 'ia'
 export type Autor = { nome: string; login: string; ativo: boolean; ia?: boolean }
 export type Eu = { id: number; emergencia: boolean; provisoria: boolean; senha_refeita_por: string | null; login: string; nome: string; tipo: 'local' | 'pessoa'; grupos: string[]; admin: boolean; poderes: string[]; csrf: string }
-export type Item = { id: number; tipo: string; canal_id: number; espaco: Espaco; titulo: string; arquivado_em: string | null; atualizado_em: string; autor: Autor }
+export type Item = { id: number; tipo: string; canal_id: number; espaco: Espaco; titulo: string; arquivado_em: string | null; atualizado_em: string; autor: Autor; /** Só na busca; U+0001 e U+0002 cercam os termos achados. */ trecho?: string; secao?: { titulo: string; iguais_antes: number } }
 export type Documento = {
   id: number; tipo: string; canal_id: number; espaco: string; arquivado_em: string | null; numero: number; titulo: string
   conteudo: string; resumo: string; criada_em: string; autor: Autor
