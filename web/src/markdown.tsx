@@ -4,7 +4,7 @@ import type { Item, Segredo } from './api'
 import { Link } from './comum'
 import { Revelar } from './segredo'
 
-export const Referencias = createContext<{ documentos: Item[]; segredos: Segredo[] }>({ documentos: [], segredos: [] })
+export const Referencias = createContext<{ catalogoPronto?: boolean; documentos: Item[]; segredos: Segredo[] }>({ documentos: [], segredos: [] })
 
 type No = { type: string; value?: string; url?: string; children?: No[] }
 const MARCAS = /\[\[([^\]\n]+)\]\]|\{\{secret:([0-9a-f]{8})\}\}/g
@@ -40,7 +40,7 @@ function marcas() {
 const endereco = (url: string) => (/^(https?:|mailto:|#)/i.test(url) ? url : '')
 
 function Ligacao({ href, children }: { href?: string; children?: ReactNode }) {
-  const { documentos, segredos } = useContext(Referencias)
+  const { documentos, segredos, catalogoPronto } = useContext(Referencias)
   if (href?.startsWith('#segredo:')) {
     const id = href.slice(9)
     const rotulo = segredos.find((s) => s.id === id)?.rotulo ?? `segredo ${id}`
@@ -52,6 +52,7 @@ function Ligacao({ href, children }: { href?: string; children?: ReactNode }) {
   }
   if (href?.startsWith('#wiki:')) {
     const alvo = decodeURIComponent(href.slice(6))
+    if (!catalogoPronto) return <span>{children}</span>
     const destino = documentos.find((d) => d.titulo.toLowerCase() === alvo.toLowerCase())
     return destino ? (
       <Link para={`/documentos/${destino.id}`}>{children}</Link>
@@ -70,14 +71,22 @@ function Ligacao({ href, children }: { href?: string; children?: ReactNode }) {
   )
 }
 
+function Secao({ nivel: H, children }: { nivel: 'h2' | 'h3'; children?: ReactNode }) {
+  return (
+    <H>
+      <a>{children}</a>
+    </H>
+  )
+}
+
 const componentes: Components = {
   a: ({ href, children }) => <Ligacao href={href}>{children}</Ligacao>,
   // Imagem externa avisaria terceiros que o documento foi aberto: vira ligação.
   img: ({ src, alt }) => <Ligacao href={typeof src === 'string' ? src : undefined}>imagem: {alt || 'sem descrição'}</Ligacao>,
-  // O título da página é o h1.
-  h1: 'h2',
-  h2: 'h3',
-  h3: 'h4',
+  // O h1 é o título da página; `#` e `##` viram h2.
+  h1: ({ children }) => <Secao nivel="h2">{children}</Secao>,
+  h2: ({ children }) => <Secao nivel="h2">{children}</Secao>,
+  h3: ({ children }) => <Secao nivel="h3">{children}</Secao>,
 }
 
 /** Markdown sem HTML cru: o react-markdown mostra HTML como texto. */

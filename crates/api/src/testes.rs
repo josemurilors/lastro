@@ -477,6 +477,22 @@ async fn escrita_sem_csrf_e_recusada() {
 
 #[tokio::test]
 #[ignore = "precisa de testes/api.sh"]
+async fn catalogo_inclui_paginas_fora_dos_200_resultados() {
+    let a = ambiente().await;
+    let ana = Cliente::ad(&a, "ana").await;
+    for i in 0..201 {
+        ana.doc(&format!("Pagina {i}"), "texto").await;
+    }
+    for (rota, total) in [("/documentos", 200), ("/documentos?catalogo=true", 201)] {
+        assert_eq!(
+            ana.get(rota).await["itens"].as_array().unwrap().len(),
+            total
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "precisa de testes/api.sh"]
 async fn documentos_editar_conflito_diff_restaurar_arquivar() {
     let a = ambiente().await;
     let ana = Cliente::ad(&a, "ana").await;

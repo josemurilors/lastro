@@ -3,10 +3,11 @@ import { EquipeDaSenha, FALTA_EQUIPE, type Quem } from './equipe-senha'
 import { api, ErroApi, explicar, type Documento, type Salvo } from './api'
 import { analisar, type Bloco, deFicha, esconder, mudar, pareceFicha, serializar, suspeitas, vaoParaOCofre } from './blocos'
 import { acharCanal } from './canais'
+import { TIPOS } from './canal'
 import { Aviso, Campo, Conferir, Envio, Link, nome, useCampos } from './comum'
 import { App } from './contexto'
 import { comparar, Diff } from './diff'
-import { assinarCaixas, assinatura, avisarCaixas, type BlocoEd, emEnvio, falhas, type Rascunho, rascunhos, sujo } from './rascunhos'
+import { assinarEnvios, assinatura, avisarEnvios, type BlocoEd, emEnvio, falhas, type Rascunho, rascunhos, sujo } from './rascunhos'
 
 let proximo = 1
 const comChave = (b: Bloco): BlocoEd => ({ ...b, k: proximo++ })
@@ -21,21 +22,21 @@ const NOMES: Record<Bloco['tipo'], string> = { texto: 'Texto', campos: 'Campos',
 /** Rascunho de partida, de um texto já salvo ou em branco. */
 export function rascunhoDe(titulo: string, conteudo: string, base: number): Rascunho {
   const blocos = (conteudo ? analisar(conteudo) : [VAZIOS.texto()]).map(comChave)
-  return { titulo, blocos, resumo: '', base, grupo: '', original: assinatura(titulo, blocos, ''), cauda: /\n*$/.exec(conteudo)![0] }
+  return { tipo: 'registro', titulo, blocos, resumo: '', base, grupo: '', original: assinatura(titulo, blocos, ''), cauda: /\n*$/.exec(conteudo)![0] }
 }
 
 // Só a quebra final não é diferença que interesse a quem resolve o conflito.
 const semQuebraFinal = (t: string) => t.replace(/\n+$/, '')
 const mascarar = (t: string) => t.replace(/\|\|[^\n]*?\|\|/g, '||••••||')
 
-/** Mostra, antes de enviar, o que o servidor vai tirar do texto e guardar no cofre. */
+/** Mostra, antes de publicar, o que o servidor vai tirar do texto e guardar no cofre. */
 export function VaoParaOCofre({ texto }: { texto: string }) {
   const achados = vaoParaOCofre(texto)
-  if (achados === null) return <Aviso erro>Há || sem par numa linha: o envio será recusado. Feche as barras ou use um bloco de Código.</Aviso>
+  if (achados === null) return <Aviso erro>Há || sem par numa linha: o salvamento será recusado. Feche as barras ou use um bloco de Código.</Aviso>
   if (!achados.length) return null
   return (
     <Aviso>
-      Ao enviar, vai para o cofre como senha:{' '}
+      Ao publicar ou salvar, vai para o cofre como senha:{' '}
       {achados.map((a, i) => (
         <span key={i}>
           {i > 0 && ', '}
@@ -54,12 +55,11 @@ export function QuemVeASenha({ valor, mudar, id }: { valor: Quem; mudar: (v: Que
   return <EquipeDaSenha campos={campos} rotulo="Quem pode ver a senha (equipe)" id={id} name="grupo_segredo" valor={valor} mudar={mudar} />
 }
 
-export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }: {
+export function Editor({ chave, inicial, id, canalId, salvo, fechar }: {
   chave: string
   inicial: Rascunho
   id?: number
   canalId: number
-  comMotivo?: boolean
   salvo: (r: Salvo) => void
   /** `descartar` falso: fecha guardando o rascunho (Esc). */
   fechar: (descartar: boolean) => void
@@ -68,15 +68,17 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
   const [r, setR] = useState(() => rascunhos.get(chave) ?? inicial)
   const [markdown, setMarkdown] = useState<string>()
   // Fora do componente: trocar de canal não pode destravar nem esquecer um envio no ar.
-  const falha = useSyncExternalStore(assinarCaixas, () => falhas.get(chave))
-  const enviando = useSyncExternalStore(assinarCaixas, () => emEnvio.has(chave))
+  const falha = useSyncExternalStore(assinarEnvios, () => falhas.get(chave))
+  const enviando = useSyncExternalStore(assinarEnvios, () => emEnvio.has(chave))
   const setFalha = (f?: ErroApi) => {
     if (f) falhas.set(chave, f)
     else falhas.delete(chave)
-    avisarCaixas()
+    avisarEnvios()
   }
   /** Este editor é o que enviou: ele mesmo fecha pelo `salvo`. */
   const enviou = useRef(false)
+  const montado = useRef(true)
+  useEffect(() => ((montado.current = true), () => void (montado.current = false)), [])
   const estavaEnviando = useRef(enviando)
   useEffect(() => {
     // Editor reaberto durante o envio: se deu certo, o rascunho sumiu e não há o que editar.
@@ -150,10 +152,11 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
     try {
       const resposta = id
         ? await api<Salvo>('POST', `/documentos/${id}/revisoes`, { ...corpo, base_numero: r.base })
-        : await api<Salvo>('POST', '/documentos', { ...corpo, tipo: 'registro', canal_id: canalId })
+        : await api<Salvo>('POST', '/documentos', { ...corpo, tipo: r.tipo, canal_id: canalId })
       rascunhos.delete(chave)
       atualizar()
-      salvo(resposta)
+      // Quem saiu da tela durante o envio não é puxado de volta.
+      if (montado.current) salvo(resposta)
     } catch (x) {
       setFalha(x instanceof ErroApi ? x : new ErroApi(0, { erro: 'algo falhou' }))
       enviou.current = false
@@ -161,7 +164,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
       requestAnimationFrame(() => foco?.focus())
     } finally {
       emEnvio.delete(chave)
-      avisarCaixas()
+      avisarEnvios()
     }
   }
 
@@ -169,7 +172,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
     <form
       ref={form}
       className="editor"
-      aria-label={id ? `Editar ${inicial.titulo}` : 'Nova informação'}
+      aria-label={id ? `Editar ${inicial.titulo}` : 'Nova página'}
       onSubmit={(e) => {
         e.preventDefault()
         void salvar()
@@ -197,6 +200,20 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
         maxLength={300}
         autoFocus
       />
+      {!id && (
+        <div className="dupla">
+          <div>
+            <label htmlFor={`${chave}-tipo`}>Tipo</label>
+            <select id={`${chave}-tipo`} value={r.tipo} onChange={(e) => guardar({ ...r, tipo: e.target.value })}>
+              {Object.entries(TIPOS).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${chave}-descricao`}>Descrição de uma linha (opcional)</label>
+            <input id={`${chave}-descricao`} value={r.resumo} onChange={(e) => guardar({ ...r, resumo: e.target.value })} maxLength={1000} />
+          </div>
+        </div>
+      )}
 
       {conflito && (
         <section aria-label="Conflito">
@@ -300,7 +317,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
         </button>
       </div>
 
-      {comMotivo && (
+      {id !== undefined && (
         <>
           <label htmlFor={`${chave}-motivo`}>Motivo da mudança (opcional)</label>
           <input id={`${chave}-motivo`} value={r.resumo} onChange={(e) => guardar({ ...r, resumo: e.target.value })} maxLength={1000} />
@@ -333,7 +350,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
       )}
       </fieldset>
       <div className="acoes envio">
-        <Envio className="principal" ocupado={enviando} fazendo={id ? 'Salvando…' : 'Enviando…'} disabled={!!conflito}>{id ? 'Salvar' : 'Enviar'}</Envio>
+        <Envio className="principal" ocupado={enviando} fazendo={id ? 'Salvando…' : 'Publicando…'} disabled={!!conflito}>{id ? 'Salvar' : 'Publicar'}</Envio>
         <button
           type="button"
           disabled={enviando}
@@ -346,7 +363,7 @@ export function Editor({ chave, inicial, id, canalId, comMotivo, salvo, fechar }
         >
           Cancelar
         </button>
-        <span className="discreto">Ctrl+Enter envia</span>
+        <span className="discreto">Ctrl+Enter {id ? 'salva' : 'publica'}</span>
       </div>
     </form>
   )
