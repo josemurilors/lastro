@@ -57,7 +57,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 
 **Por que este projeto:** histórico conferível, senhas fora do texto e um espaço separado para o que as IAs escrevem, na mesma instalação e na sua máquina. **Não use se** as notas são só suas, sem senha e sem precisar de histórico: uma pasta de Markdown resolve com menos trabalho.
 
-**Não faz hoje:** chamada a modelos de IA, sincronização entre instalações.
+**Não faz hoje:** chamada a modelos de IA fora do servidor (o único é o de [vetores](docs/memoria.md#vetores), local e opcional), sincronização entre instalações.
 
 **O que vem a seguir.** Nenhum item desta lista está completo:
 
@@ -65,7 +65,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 | --- | --- | --- |
 | Exportar tudo | [docs/identidade.md](docs/identidade.md) | especificado; hoje `infra/pacote.sh` exporta um grupo por vez |
 | Imagens nas páginas | [docs/anexos.md](docs/anexos.md) | parcial: a API recebe e a página mostra; falta o envio pelo editor |
-| Memória para IAs | [docs/memoria.md](docs/memoria.md) | especificado; em medição num protótipo fora deste repositório |
+| Memória para IAs | [docs/memoria.md](docs/memoria.md) | leitura pela API pronta, com vetores locais opcionais; escrita planejada |
 
 ## 2. Entrada e perfis
 

@@ -2,13 +2,18 @@
 
 use super::*;
 
-struct Portador {
+pub(super) struct Portador {
     app: Router,
     token: String,
 }
 
 impl Portador {
-    async fn pedir(&self, metodo: &str, rota: &str, corpo: Value) -> (StatusCode, Value) {
+    pub(super) async fn pedir(
+        &self,
+        metodo: &str,
+        rota: &str,
+        corpo: Value,
+    ) -> (StatusCode, Value) {
         let corpo = match corpo {
             Value::Null => Body::empty(),
             v => Body::from(v.to_string()),
@@ -29,12 +34,12 @@ impl Portador {
         )
     }
 
-    async fn status(&self, metodo: &str, rota: &str, corpo: Value) -> u16 {
+    pub(super) async fn status(&self, metodo: &str, rota: &str, corpo: Value) -> u16 {
         self.pedir(metodo, rota, corpo).await.0.as_u16()
     }
 }
 
-async fn token(a: &Ambiente, quem: &Cliente, corpo: Value) -> (i64, Portador) {
+pub(super) async fn token(a: &Ambiente, quem: &Cliente, corpo: Value) -> (i64, Portador) {
     let (status, v, _) = quem.pedir("POST", "/tokens", Some(corpo)).await;
     assert_eq!(status, 201, "{v}");
     let t = Portador {
@@ -44,7 +49,7 @@ async fn token(a: &Ambiente, quem: &Cliente, corpo: Value) -> (i64, Portador) {
     (v["id"].as_i64().unwrap(), t)
 }
 
-fn programa(escopos: &[&str]) -> Value {
+pub(super) fn programa(escopos: &[&str]) -> Value {
     json!({ "nome": "script", "quem": "programa", "escopos": escopos })
 }
 
@@ -52,13 +57,18 @@ fn pagina(canal: i64, titulo: &str) -> Value {
     json!({ "tipo": "doc", "canal_id": canal, "titulo": titulo, "conteudo": "texto" })
 }
 
-async fn confirmado(a: &Ambiente) -> Cliente {
+pub(super) async fn confirmado(a: &Ambiente) -> Cliente {
     let c = Cliente::local(a).await;
     assert_eq!(c.confirmar(SENHA_LOCAL).await, 204);
     c
 }
 
-async fn chaves(admin: &Cliente, le_humanos: bool, escreve: bool, canais: &[i64]) -> StatusCode {
+pub(super) async fn chaves(
+    admin: &Cliente,
+    le_humanos: bool,
+    escreve: bool,
+    canais: &[i64],
+) -> StatusCode {
     let corpo = json!({ "le_humanos": le_humanos, "escreve": escreve, "canais": canais });
     admin.status("PUT", "/ia/chaves", corpo).await
 }

@@ -13,6 +13,7 @@ mod estado;
 mod fila;
 mod identidade;
 mod ldap;
+mod memoria;
 mod pacote;
 mod permissoes;
 mod registros;
@@ -22,6 +23,7 @@ mod sincronia;
 #[cfg(test)]
 mod testes;
 mod tokens;
+mod vetores;
 
 use std::{
     io::{BufRead, IsTerminal},
@@ -107,6 +109,9 @@ rotas! {
     "/categorias/{id}/acessos" => get permissoes::acessos_do_grupo, put permissoes::mudar_acessos_do_grupo;
     "/canais/{id}/acessos" => get permissoes::acessos_do_canal, put permissoes::mudar_acessos_do_canal;
     "/segredos/{id}/reveladores" => get permissoes::reveladores, put permissoes::mudar_reveladores;
+    "/memoria/mapa" => get memoria::mapa;
+    "/memoria/lembrar" => post memoria::lembrar;
+    "/memoria/abrir" => get memoria::abrir;
     "/canais" => get canais::listar, post canais::criar_canal;
     "/canais/{id}" => put canais::alterar_canal;
     "/canais/{id}/informacoes" => get canais::informacoes;
@@ -289,6 +294,29 @@ fn configurar() -> Result<Config, Falha> {
         modo,
         endereco,
         codigo,
+        modelo: modelo(),
+    })
+}
+
+/// Vetores são opcionais: sem `MEMORIA_MODELO_URL`, a busca é só por texto.
+fn modelo() -> Option<vetores::Modelo> {
+    let url = variavel("MEMORIA_MODELO_URL");
+    let nome = variavel("MEMORIA_MODELO");
+    let nome = if nome.is_empty() {
+        "embeddinggemma"
+    } else {
+        &nome
+    };
+    (!url.is_empty()).then(|| {
+        let mut modelo = vetores::Modelo::novo(&url, nome);
+        // Vazio: metade dos núcleos. Um por núcleo trava quando a máquina faz outras coisas.
+        let metade = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+        modelo.threads = variavel("MEMORIA_MODELO_THREADS")
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .or_else(|| u32::try_from(metade).ok());
+        modelo
     })
 }
 
@@ -318,6 +346,7 @@ async fn servir() -> Result<(), Falha> {
             }
         });
     }
+    tokio::spawn(vetores::manter(estado.clone()));
     let limpeza = estado.clone();
     tokio::spawn(async move {
         let mut relogio = tokio::time::interval(Duration::from_secs(60));

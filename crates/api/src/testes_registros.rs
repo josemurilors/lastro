@@ -199,6 +199,7 @@ fn toda_acao_tem_frase() {
                     "txt",
                     "snap",
                     "dump",
+                    "sql",
                     "md",
                     "env",
                     "lock",

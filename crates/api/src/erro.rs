@@ -107,6 +107,8 @@ impl From<sqlx::Error> for Erro {
         match codigo(&e).as_deref() {
             Some("DT403") => Erro::Proibido,
             Some("DT404") => Erro::NaoEncontrado,
+            // `statement_timeout`.
+            Some("57014") => Erro::Indisponivel("o banco demorou demais"),
             Some("40001" | "40P01") => Erro::Disputa(e.to_string()),
             _ => Erro::Interno(e.to_string()),
         }

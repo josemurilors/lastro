@@ -13,6 +13,7 @@ Tudo em `/api`, JSON, cookie de sessão (`__Host-` com HTTPS) e cabeçalho `x-cs
 | `/canais`, `/categorias`; `GET /canais/{id}/informacoes` | listar (só o visível), administrar, ler um canal |
 | `GET`, `POST /documentos`; `GET /documentos/{id}` | buscar, criar (com `canal_id`), ler |
 | `…/{id}/revisoes`, `/diff`, `/restaurar`, `/arquivado`, `/canal` | editar, histórico, comparar, restaurar, arquivar, mover |
+| `GET /memoria/mapa`, `/memoria/abrir`; `POST /memoria/lembrar` | [memória para IAs](memoria.md): mapa, abrir uma nota e buscar por trecho |
 | `POST /anexos`; `GET`, `DELETE /anexos/{id}` | enviar, ler e apagar imagem |
 | `/segredos`, `/segredos/{id}/valor`, `/revelar` | cofre |
 | `GET /feed`, `/usuarios`, `/auditoria` | novidades, pessoas, auditoria (poder `auditoria`) |
@@ -21,7 +22,7 @@ Tudo em `/api`, JSON, cookie de sessão (`__Host-` com HTTPS) e cabeçalho `x-cs
 | `/contas`, `/equipes`, `/papeis`, `…/acessos`, `/segredos/{id}/reveladores` | permissões |
 | `/tokens`, `/sessoes`; `/ia`, `/ia/chaves`, `/ia/{id}`, `/ia/{id}/arquivar` | tokens, sessões e identidades de IA (só pela tela) |
 
-Com `Authorization: Bearer` (sem cookie nem `x-csrf`) valem só as rotas de ler (`/documentos…`, `/canais`, `/canais/{id}/informacoes`, `/anexos/{id}`, `/feed`) e de escrever página; `/canais` e `/categorias` para escrita, só com token de IA.
+Com `Authorization: Bearer` (sem cookie nem `x-csrf`) valem só as rotas de ler (`/documentos…`, `/canais`, `/canais/{id}/informacoes`, `/anexos/{id}`, `/feed`, `/memoria/…`) e de escrever página; `/canais` e `/categorias` para escrita, só com token de IA.
 
 Detalhes e códigos de erro: [especificação](especificacao-fase-1.md).
 
@@ -36,5 +37,5 @@ curl -H "Authorization: Bearer $LASTRO_TOKEN" http://localhost/api/documentos
 - O token aparece uma vez, só o hash é guardado, vale 90 dias (até 1 ano) e só é aceito no cabeçalho.
 - **De uma pessoa:** escopos `humanos:ler`, `humanos:escrever`, `ia:ler`, `ia:escrever` (escrever inclui ler). Vale o menor entre o escopo e o que a pessoa pode naquele momento.
 - **De uma IA:** conta própria. Organiza e escreve no espaço IA; no espaço Humanos nunca escreve, e só lê com a chave ligada (canais abertos e os marcados). Até 20 grupos, 200 canais e 60 escritas por hora (ajuste em `PUT /api/ia/{id}`). Ao criar grupo ou canal de nome parecido a API responde 409 com a lista; `mesmo_assim: true` cria.
-- Nenhum token mostra ou cria senha, muda permissão, cria token, nem lê pessoas ou auditoria. Cada escrita vai para a auditoria com o nome do token. Limite de 300 pedidos por minuto.
+- Nenhum token mostra ou cria senha, muda permissão, cria token, nem lê pessoas ou auditoria. Cada escrita vai para a auditoria com o nome do token. Limite de 300 pedidos por minuto. `POST /memoria/lembrar` conta como leitura.
 - **Sem login (`none`)**, um programa deste computador continua podendo agir como a pessoa.

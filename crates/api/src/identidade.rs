@@ -366,7 +366,7 @@ impl ApiTokenProvider {
         if !permitida(metodo, rota, ia) {
             return Err(Erro::Proibido);
         }
-        if metodo != "GET" && ia {
+        if metodo != "GET" && ia && rota != "/memoria/lembrar" {
             let limite: i32 =
                 sqlx::query_scalar("SELECT limite_escritas FROM agentes WHERE usuario_id = $1")
                     .bind(a.usuario)
@@ -401,10 +401,14 @@ fn permitida(metodo: &str, rota: &str, ia: bool) -> bool {
             | "/canais"
             | "/canais/{id}/informacoes"
             | "/anexos/{id}"
-            | "/feed",
+            | "/feed"
+            | "/memoria/mapa"
+            | "/memoria/abrir",
         )
         | ("POST", "/documentos" | "/documentos/{id}/revisoes" | "/documentos/{id}/restaurar")
-        | ("PUT", "/documentos/{id}/arquivado") => true,
+        | ("PUT", "/documentos/{id}/arquivado")
+        // POST, mas é leitura.
+        | ("POST", "/memoria/lembrar") => true,
         ("POST", "/categorias" | "/canais") | ("PUT", "/categorias/{id}" | "/canais/{id}") => ia,
         _ => false,
     }

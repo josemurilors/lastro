@@ -193,6 +193,7 @@ async fn ambiente_sob(cofre_url: Option<&str>, ajustar: impl FnOnce(&mut Config)
         modo: Modo::Both,
         endereco: Endereco::ler("127.0.0.1", "lastro.localhost", "", Modo::Both).unwrap(),
         codigo: None,
+        modelo: None,
     };
     ajustar(&mut cfg);
     // Sem AD e sem `conta_local`: instalação nova, sem o que os outros testes preparam.
@@ -1259,6 +1260,12 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
     ] {
         caso(metodo, rota, rota.to_string(), None, false);
     }
+    caso("get", "/memoria/mapa", "/memoria/mapa".into(), None, false);
+    let perguntas = json!({ "perguntas": ["isca no texto"] });
+    let rota = "/memoria/lembrar";
+    caso("post", rota, rota.into(), Some(perguntas), false);
+    let caminho = "/memoria/abrir?ref=isca".to_string();
+    caso("get", "/memoria/abrir", caminho, None, false);
     caso(
         "get",
         "/documentos",
@@ -1532,7 +1539,9 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
             let (status, v, _) = quem
                 .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
                 .await;
-            let resposta = v.to_string().to_lowercase();
+            // O documento "aberto" tem no corpo, escrito por quem pode, a ligação com o título.
+            let ligacao = format!("[[isca titulo {herda}]]");
+            let resposta = v.to_string().to_lowercase().replace(&ligacao, "");
             assert!(!resposta.contains("isca"), "{metodo} {caminho}: {resposta}");
             if *alvo {
                 // 428 vem antes de olhar o alvo: igual para o que existe e o que não existe.
@@ -1634,7 +1643,8 @@ async fn matriz_quem_esta_fora_nao_ve_nada_do_canal_restrito() {
         let (_, v, _) = beto_ia
             .pedir(&metodo.to_uppercase(), caminho, corpo.clone())
             .await;
-        let resposta = v.to_string().to_lowercase();
+        let ligacao = format!("[[isca titulo {herda}]]");
+        let resposta = v.to_string().to_lowercase().replace(&ligacao, "");
         assert!(
             !resposta.contains("isca") && !resposta.contains("\"espaco\":\"ia\""),
             "{metodo} {caminho}: {resposta}"
@@ -1860,6 +1870,7 @@ fn com_cofre(a: &Ambiente, url: &str) -> Ambiente {
         )
         .unwrap(),
         codigo: None,
+        modelo: None,
     }));
     Ambiente {
         app: crate::app(estado.clone(), &std::env::temp_dir()),
@@ -1891,6 +1902,7 @@ fn com_outro_arquivo(a: &Ambiente, senha: &str) -> Ambiente {
         )
         .unwrap(),
         codigo: None,
+        modelo: None,
     }));
     Ambiente {
         app: crate::app(estado.clone(), &std::env::temp_dir()),
@@ -2590,3 +2602,6 @@ async fn pacote_com_imagem_mantem_arquivos_ao_reexportar() {
 
 #[path = "testes_tokens.rs"]
 mod tokens;
+
+#[path = "testes_memoria.rs"]
+mod memoria;

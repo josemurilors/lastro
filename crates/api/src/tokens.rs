@@ -439,28 +439,88 @@ pub async fn porta(
 const LIMITE_LEITURA: usize = 4 * 1024 * 1024;
 static LIMPEZAS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-/// Limpa texto antigo que passou a conter uma senha protegida.
-async fn sem_senhas(estado: &Estado, resposta: Response, diff: bool) -> Result<Response, Erro> {
+/// Vaga de limpeza e impressões cadastradas; `None` se nenhum segredo tem impressão.
+async fn protecao(
+    estado: &Estado,
+) -> Result<Option<(tokio::sync::SemaphorePermit<'static>, HashSet<Vec<u8>>)>, Erro> {
     let tem_impressoes: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM segredos WHERE cardinality(impressoes) > 0)",
     )
     .fetch_one(&estado.cfg.pool)
     .await?;
     if !tem_impressoes {
-        return Ok(resposta);
+        return Ok(None);
     }
     let vaga = tokio::time::timeout(std::time::Duration::from_secs(5), LIMPEZAS.acquire())
         .await
         .map_err(|_| Erro::Limite)?
         .map_err(|_| Erro::Limite)?;
-    let (mut partes, corpo) = resposta.into_parts();
-    let bytes = to_bytes(corpo, LIMITE_LEITURA)
-        .await
-        .map_err(|_| Erro::Proibido)?;
     let impressoes: Vec<Vec<u8>> =
         sqlx::query_scalar("SELECT DISTINCT unnest(impressoes) FROM segredos")
             .fetch_all(&estado.cfg.pool)
             .await?;
+    Ok(Some((vaga, impressoes.into_iter().collect())))
+}
+
+/// Entre as revisões `(documento, número)`, os documentos com senha cadastrada no título, na
+/// descrição ou no conteúdo inteiro. A memória resume e corta: precisa procurar antes.
+pub(crate) async fn com_senha(
+    estado: &Estado,
+    revisoes: &[(i64, i32)],
+) -> Result<HashSet<i64>, Erro> {
+    let mut achados = HashSet::new();
+    if revisoes.is_empty() {
+        return Ok(achados);
+    }
+    let Some((mut vaga, mut impressoes)) = protecao(estado).await? else {
+        return Ok(achados);
+    };
+    // Poucas por vez: cada nota vai até 500 KB.
+    for lote in revisoes.chunks(8) {
+        let (ids, numeros): (Vec<i64>, Vec<i32>) = lote.iter().copied().unzip();
+        let notas: Vec<(i64, [String; 3])> = sqlx::query_as::<_, (i64, String, String, String)>(
+            "SELECT d.id, r.titulo, coalesce(d.descricao, ''), r.conteudo
+             FROM unnest($1::bigint[], $2::int[]) p(id, numero)
+             JOIN documentos d ON d.id = p.id
+             JOIN revisoes r ON (r.documento_id, r.numero) = (p.id, p.numero)",
+        )
+        .bind(ids)
+        .bind(numeros)
+        .fetch_all(&estado.cfg.pool)
+        .await?
+        .into_iter()
+        .map(|(id, titulo, descricao, conteudo)| (id, [titulo, descricao, conteudo]))
+        .collect();
+        let chave = estado.cfg.chave_hmac.clone();
+        let (v, i, com) = tokio::task::spawn_blocking(move || {
+            let com: Vec<i64> = notas
+                .iter()
+                .filter(|(_, campos)| {
+                    campos
+                        .iter()
+                        .any(|c| lastro_core::sanitizador::tem_impressao(&chave, c, &impressoes))
+                })
+                .map(|n| n.0)
+                .collect();
+            (vaga, impressoes, com)
+        })
+        .await
+        .map_err(|e| Erro::Interno(e.to_string()))?;
+        (vaga, impressoes) = (v, i);
+        achados.extend(com);
+    }
+    Ok(achados)
+}
+
+/// Limpa texto antigo que passou a conter uma senha protegida.
+async fn sem_senhas(estado: &Estado, resposta: Response, diff: bool) -> Result<Response, Erro> {
+    let Some((vaga, impressoes)) = protecao(estado).await? else {
+        return Ok(resposta);
+    };
+    let (mut partes, corpo) = resposta.into_parts();
+    let bytes = to_bytes(corpo, LIMITE_LEITURA)
+        .await
+        .map_err(|_| Erro::Proibido)?;
     let chave = estado.cfg.chave_hmac.clone();
     let corpo = tokio::task::spawn_blocking(move || {
         let _vaga = vaga;
@@ -468,7 +528,6 @@ async fn sem_senhas(estado: &Estado, resposta: Response, diff: bool) -> Result<R
             return Ok(bytes);
         }
         let mut valor: Value = serde_json::from_slice(&bytes).map_err(|_| Erro::Proibido)?;
-        let impressoes = impressoes.into_iter().collect();
         if diff && let Some(blocos) = valor["blocos"].as_array() {
             for excluir in ["removido", "inserido"] {
                 let lado: String = blocos

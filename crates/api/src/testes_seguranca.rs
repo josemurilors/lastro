@@ -1474,6 +1474,7 @@ mod conferencia {
             )
             .unwrap(),
             codigo: None,
+            modelo: None,
         }));
         let outro = Cliente {
             app: crate::app(estado, &dir),
