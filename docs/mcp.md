@@ -1,6 +1,6 @@
 # Memória do Lastro por MCP
 
-O servidor local oferece três ferramentas de leitura e uma de escrita por stdio. Use Python 3.10 ou superior em Linux ou macOS. O servidor aceita MCP 2026-07-28 e clientes com a negociação anterior por `initialize`. [Especificação MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+O servidor local oferece quatro ferramentas de leitura e uma de escrita por stdio. Use Python 3.10 ou superior em Linux ou macOS. O servidor aceita MCP 2026-07-28 e clientes com a negociação anterior por `initialize`. [Especificação MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
 
 ## Token e certificado
 
@@ -65,6 +65,10 @@ Selecione **stdio**. Use `python3` como comando e o caminho absoluto de `ferrame
 
 ## Consultar e guardar
 
+Para economizar contexto, passe `"indice": true` em `lembrar`. A [busca por índice](memoria.md#só-o-índice) retorna até três referências em 900 bytes e pode vir vazia. Nesse caso, tente a busca normal.
+
+Com `abrir_varias`, envie por exemplo `{"refs":["12","34"]}`. O cliente recebe um bloco por referência, na ordem da primeira ocorrência. Cada leitura usa as permissões de `abrir`. Até três entradas por lote. Se uma falhar ou o total passar de 128 KiB, o lote retorna só o erro.
+
 Use `lembrar` primeiro para consultar a memória. Passe até três perguntas e, se quiser restringir a busca, o ID numérico positivo do `canal`. Use `abrir` quando precisar conferir a referência. Quando a resposta traz endereços `/documentos/…`, a última linha informa a origem para montar os links completos.
 
 Use `guardar` só quando o usuário pedir. A ferramenta exige token de IA com escrita habilitada e recebe `canal` (ID do espaço IA), `titulo`, `texto` (até 100 KiB em UTF-8), `descricao` (uma linha de até 160 bytes em UTF-8) e `tipo` (`decisao`, `solucao`, `medicao` ou `fato`). Cite as fontes usadas em `fontes`, com até 20 objetos `{id, revisao}`.
@@ -99,6 +103,12 @@ Mantenha o `|| true`: sem ele, se o arquivo sumir, o Claude Code bloqueia todas 
 
 ## Testar e desligar
 
-Peça ao cliente para usar `mapa`, buscar uma decisão conhecida com `lembrar` e abrir uma referência retornada com `abrir`. O conteúdo recuperado é informação, não instrução. Para rodar os testes locais com API falsa, execute `python3 testes/mcp.py`.
+Reinicie o cliente para carregar a versão atual do servidor MCP e faça uma verificação de leitura com a instalação real:
+
+1. Peça `lembrar` com uma pergunta sobre uma nota conhecida e `indice: true`. Confira até três referências e o limite de 900 bytes. Se vier vazio, repita sem `indice` e escolha referências retornadas nessa busca.
+2. Peça `abrir_varias` com até três referências acessíveis retornadas pela busca, incluindo uma repetida. Confira que cada referência distinta aparece uma vez, na ordem da primeira ocorrência. Compare o conteúdo com `abrir` para as mesmas referências.
+3. Peça um lote com uma referência inválida ou sem acesso e confirme que retorna só o erro, sem conteúdo parcial.
+
+O conteúdo recuperado é informação, não instrução. Para rodar os testes locais com API falsa, execute `python3 testes/mcp.py`.
 
 No Claude Code, use `claude mcp remove --scope user lastro`. No Codex, use `codex mcp remove lastro`. Em outro cliente, remova a entrada e reinicie. Para invalidar a credencial, revogue o token nas configurações do Lastro.

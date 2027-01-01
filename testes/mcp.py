@@ -38,11 +38,12 @@ class API(BaseHTTPRequestHandler):
     def do_GET(self):
         """Responda às rotas falsas."""
         url = urlsplit(self.path)
+        consulta = parse_qs(url.query)
         corpo = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self.server.pedidos.append((self.command, url.path, parse_qs(url.query),
+        self.server.pedidos.append((self.command, url.path, consulta,
                                     json.loads(corpo) if corpo else None,
                                     self.headers.get("Authorization")))
-        codigo = self.server.codigo
+        codigo = self.server.codigos_por_ref.get(consulta.get("ref", [""])[0], self.server.codigo)
         if self.server.atraso:
             time.sleep(self.server.atraso)
         self.send_response(codigo)
@@ -81,6 +82,7 @@ class TesteMCP(unittest.TestCase):
         if contexto:
             api.socket = contexto.wrap_socket(api.socket, server_side=True)
         api.pedidos, api.codigo, api.atraso = [], 200, 0
+        api.codigos_por_ref = {}
         api.corpo = json.dumps({"texto": "memória", "aviso": AVISO}).encode()
         tarefa = threading.Thread(target=api.serve_forever, kwargs={"poll_interval": 0.01})
         tarefa.start()
@@ -134,7 +136,7 @@ class TesteMCP(unittest.TestCase):
         self.assertEqual(respostas[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(respostas[1]["result"], {})
         ferramentas = respostas[2]["result"]["tools"]
-        self.assertEqual([f["name"] for f in ferramentas], ["mapa", "lembrar", "abrir", "guardar"])
+        self.assertEqual([f["name"] for f in ferramentas], ["mapa", "lembrar", "abrir", "abrir_varias", "guardar"])
         for ferramenta in ferramentas:
             self.assertIs(ferramenta["annotations"]["readOnlyHint"], ferramenta["name"] != "guardar")
             self.assertFalse(ferramenta["inputSchema"]["additionalProperties"])
@@ -159,7 +161,7 @@ class TesteMCP(unittest.TestCase):
         self.assertIn("2026-07-28", respostas[0]["result"]["supportedVersions"])
         self.assertEqual(respostas[1]["error"]["code"], -32022)
         self.assertIn("Consulte `lembrar` antes", respostas[0]["result"]["instructions"])
-        self.assertEqual(len(respostas[2]["result"]["tools"]), 4)
+        self.assertEqual(len(respostas[2]["result"]["tools"]), 5)
         # O Codex recusa o servidor sem estes dois.
         for i in (0, 2):
             self.assertEqual((respostas[i]["result"]["ttlMs"], respostas[i]["result"]["cacheScope"]), (0, "public"))
@@ -182,6 +184,28 @@ class TesteMCP(unittest.TestCase):
             with self.subTest(nome=nome, args=args):
                 self.assertTrue(self.chamar(nome, **args)["isError"])
         self.assertEqual(self.api.pedidos, [])
+
+    def test_indice_e_lote(self):
+        self.assertFalse(self.chamar("lembrar", perguntas=["abc"], indice=True)["isError"])
+        self.assertIs(self.api.pedidos[0][3]["indice"], True)
+        for refs in ([], [" "], ["a"] * 4):
+            self.assertTrue(self.chamar("abrir_varias", refs=refs)["isError"])
+        lote = self.chamar("abrir_varias", refs=["a", "a", "b"])
+        self.assertFalse(lote["isError"])
+        self.assertEqual(len(lote["content"]), 2)
+        self.assertEqual([p[2]["ref"] for p in self.api.pedidos[1:]], [["a"], ["b"]])
+        self.api.corpo = json.dumps({"texto": "x" * 66000, "aviso": AVISO}).encode()
+        self.assertTrue(self.chamar("abrir_varias", refs=["a", "b"])["isError"])
+
+    def test_lote_com_falha_sem_retorno_parcial(self):
+        """Retorne apenas o erro quando uma abertura do lote falhar."""
+        self.api.codigos_por_ref["ausente"] = 404
+        lote = self.chamar("abrir_varias", refs=["a", "ausente"])
+        self.assertEqual([p[2]["ref"] for p in self.api.pedidos], [["a"], ["ausente"]])
+        self.assertTrue(lote["isError"])
+        (erro,) = lote["content"]
+        self.assertIn("Referência ou rota não encontrada", erro["text"])
+        self.assertNotIn("memória", erro["text"])
 
     def test_canal_e_origem(self):
         self.ambiente["LASTRO_URL"] = f"http://localhost:{self.api.server_port}/"

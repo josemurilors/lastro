@@ -42,12 +42,14 @@ FERRAMENTAS = [
         ("mapa", "Veja o que existe na memória, com filtro opcional por canal.",
          {"canal": TEXTO}, []),
         ("lembrar", "Antes de responder de memória sobre projetos, decisões ou preferências, "
-         "busque com palavras específicas e até três formulações.",
+         "busque com palavras específicas e até três formulações. Use indice para receber só referências e descrições.",
          {"perguntas": {"type": "array", "items": PERGUNTA, "minItems": 1, "maxItems": 3},
-          "canal": ID,
+          "canal": ID, "indice": {"type": "boolean"},
           "limite_bytes": {"type": "integer", "minimum": 0, "maximum": 12000}}, ["perguntas"]),
         ("abrir", "Abra pela referência quando o trecho recuperado não bastar.",
          {"ref": PERGUNTA}, ["ref"]),
+        ("abrir_varias", "Abra até três referências distintas em ordem, com limite total de 128 KiB.",
+         {"refs": {"type": "array", "items": PERGUNTA, "minItems": 1, "maxItems": 3}}, ["refs"]),
         ("guardar", "Grave só quando o usuário pedir e cite em fontes as revisões usadas.",
          {"canal": ID, "titulo": TEXTO, "texto": {**TEXTO, "maxLength": 100 * 1024},
           "descricao": {**TEXTO, "maxLength": 160, "pattern": r"^[^\r\n]*\S[^\r\n]*$"},
@@ -248,6 +250,13 @@ def _chamar(nome, argumentos):
     try:
         if not _valido(argumentos, esquema):
             raise ErroLastro("Argumentos inválidos. Confira o esquema da ferramenta.")
+        if nome == "abrir_varias":
+            notas = []
+            for ref in dict.fromkeys(argumentos["refs"]):
+                notas.append(_consultar("abrir", {"ref": ref}))
+            if sum(len(nota.encode()) for nota in notas) > TETO:
+                raise ErroLastro("Lote acima de 128 KiB. Abra as referências separadamente.")
+            return {"content": [{"type": "text", "text": nota} for nota in notas], "isError": False}
         texto = _consultar(nome, argumentos)
         erro = False
     except ErroLastro as falha:
