@@ -54,7 +54,7 @@ Guardar documentação de um jeito que dê para saber quem mudou o quê, compara
 - Grupo ou canal restrito não aparece para quem está fora dele (lista, busca, novidades e endereço direto respondem como se não existisse). O acesso é dado a pessoas e equipes (Ver, Escrever, Gerenciar); canal restrito dentro de grupo restrito exige os dois. Só a conta de emergência vê tudo ([permissões](docs/permissoes.md)).
 - Cópia de segurança diária cifrada, com restauração.
 - [Exportar tudo](docs/pacote.md#exportar-tudo) em Markdown, em ZIP pela tela ou por `infra/pacote.sh exportar-tudo`. É texto aberto e não substitui a cópia cifrada.
-- [Importar livros](docs/importar-livros.md) pela tela, só para administrador: Markdown, EPUB e PDF com texto viram um canal no espaço IA, um capítulo por página, com prévia antes de gravar. O conversor é isolado e opcional: ligue com `docker compose --profile livros up -d --build`. **Ainda não há OCR**, então PDF escaneado é recusado, e **nenhum livro real foi medido**.
+- [Importar livros](docs/importar-livros.md) pela tela, só para administrador: Markdown, EPUB e PDF com texto viram um canal no espaço IA, um capítulo por página, com prévia antes de gravar. O conversor é isolado e opcional: ligue com `docker compose --profile livros up -d --build`. **Ainda não há OCR**, então PDF escaneado é recusado, e só um manual curto em PDF (5 capítulos e índices) foi medido, **nenhum livro grande**.
 - Troca de senha da conta local pelo painel.
 - Aviso quando o servidor demora, sem perder o texto.
 
