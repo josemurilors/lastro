@@ -1655,7 +1655,7 @@ async function livros(p) {
   for (const [resposta, textos] of [
     [[409, { erro: 'já existe um canal com esse nome: escolha outro ou atualize o livro', pode_atualizar: false }], ['escolha outro ou atualize']],
     [[409, { erro: 'o livro mudou no Lastro', conflitos: [{ pagina: 'Abertura · notas', motivo: 'editada no Lastro' }] }], ['Abertura · notas: editada no Lastro']],
-    [[422, { erro: 'há páginas barradas; nada foi gravado', barradas: [{ pagina: null, linha: 2, motivo: 'senha cadastrada' }] }], ['Página sem título, linha 2: senha cadastrada']],
+    [[422, { erro: 'há páginas barradas; nada foi gravado', barradas: [{ pagina: null, linha: 2, motivo: 'senha cadastrada' }] }], ['Nos nomes, nas descrições ou no texto, linha 2: senha cadastrada']],
     [[422, { erro: 'parece senha', campo: 'canal' }], ['O nome do canal parece conter']],
     [[422, { erro: 'o grupo está arquivado' }], ['O grupo está arquivado.']],
     [[409, { erro: 'já existe um canal com esse nome: escolha outro ou atualize o livro', pode_atualizar: true }], ['escolha outro ou atualize']],
