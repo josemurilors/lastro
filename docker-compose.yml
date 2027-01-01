@@ -172,6 +172,30 @@ services:
       timeout: 3s
     networks: [conversor]
 
+  # Acesso a servidores (docs/acesso-a-servidores.md). Único que lê maquinas/ e conecta nos
+  # servidores: sem porta, e só ele está na rede com saída para eles.
+  executor:
+    <<: *endurecido
+    profiles: [acessos]
+    build:
+      context: .
+      target: executor
+    image: ${LASTRO_EXECUTOR_IMAGEM:-lastro-executor:0.1.0}
+    command: [executor]
+    restart: unless-stopped
+    init: true
+    secrets: [senha_executor, chave_hmac, executor_role_id, executor_secret_id]
+    environment:
+      AUTH_MODE: ${AUTH_MODE:-}
+      LDAP_URL: ${LDAP_URL:-}
+    depends_on:
+      migrar:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    tmpfs: [/tmp]
+    networks: [internal, acessos]
+
   # Fase 2: ai-worker só em ai_egress, nunca em internal.
 
 networks:
@@ -182,6 +206,7 @@ networks:
     internal: true
   conversor:
     internal: true
+  acessos:
   # ai_egress:
 
 volumes:
@@ -197,10 +222,13 @@ secrets:
   senha_dono: { file: ./segredos/senha_dono }
   senha_app: { file: ./segredos/senha_app }
   senha_copia: { file: ./segredos/senha_copia }
+  senha_executor: { file: ./segredos/senha_executor }
   chave_unseal: { file: ./segredos/chave_unseal }
   chave_hmac: { file: ./segredos/chave_hmac }
   role_id: { file: ./segredos/role_id }
   secret_id: { file: ./segredos/secret_id }
+  executor_role_id: { file: ./segredos/executor_role_id }
+  executor_secret_id: { file: ./segredos/executor_secret_id }
   conta_local: { file: ./segredos/conta_local }
   senha_ldap: { file: ./segredos/senha_ldap }
   ldap_ca: { file: ./segredos/ldap_ca }

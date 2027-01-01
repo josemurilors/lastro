@@ -1,4 +1,4 @@
-//! Cliente mínimo do OpenBao: AppRole e KV v2 no mount `segredos/`.
+//! Cliente mínimo do OpenBao: AppRole e KV v2, por padrão no mount `segredos/`.
 
 use std::{
     path::PathBuf,
@@ -15,6 +15,7 @@ pub struct Erro(pub String);
 
 pub struct Cofre {
     endereco: String,
+    mount: &'static str,
     role_id: PathBuf,
     secret_id: PathBuf,
     http: reqwest::Client,
@@ -45,11 +46,18 @@ impl Cofre {
             .expect("cliente HTTP");
         Cofre {
             endereco: endereco.into(),
+            mount: "segredos",
             role_id,
             secret_id,
             http,
             token: Mutex::new(None),
         }
+    }
+
+    /// O mesmo cliente em outro mount KV v2.
+    pub fn no_mount(mut self, mount: &'static str) -> Self {
+        self.mount = mount;
+        self
     }
 
     fn credencial(arquivo: &PathBuf) -> Result<String, Erro> {
@@ -119,7 +127,7 @@ impl Cofre {
         if !valido {
             return Err(Erro("caminho inválido".into()));
         }
-        let url = format!("{}/v1/segredos/data/{caminho}", self.endereco);
+        let url = format!("{}/v1/{}/data/{caminho}", self.endereco, self.mount);
         let mut novo = false;
         loop {
             let mut pedido = self

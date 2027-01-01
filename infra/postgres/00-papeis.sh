@@ -8,6 +8,8 @@ psql -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
 CREATE ROLE lastro_dono LOGIN PASSWORD :'dono';
 CREATE ROLE lastro_app LOGIN PASSWORD :'app';
 CREATE ROLE lastro_copia LOGIN PASSWORD :'copia';
+-- Sem senha até infra/acessos.sh.
+CREATE ROLE lastro_executor LOGIN;
 GRANT pg_read_all_data TO lastro_copia;
 CREATE DATABASE lastro OWNER lastro_dono;
 SQL

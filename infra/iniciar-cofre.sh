@@ -56,6 +56,11 @@ gerar_root() {
   BAO_TOKEN=$token
 }
 
+# Acesso a servidores (perfil `acessos`): mount maquinas/ e credencial própria do executor.
+servicos=$(docker compose config --services)
+acessos=
+if grep -qx executor <<< "$servicos"; then acessos=1; fi
+
 estado=0
 for _ in $(seq 30); do
   estado=0
@@ -77,7 +82,8 @@ fi
 
 if [[ -s segredos/token_root ]]; then
   BAO_TOKEN=$(< segredos/token_root)
-elif [[ -s segredos/role_id && -s segredos/secret_id && -s segredos/copia_role_id && -s segredos/copia_secret_id ]]; then
+elif [[ -s segredos/role_id && -s segredos/secret_id && -s segredos/copia_role_id && -s segredos/copia_secret_id ]] \
+  && [[ -z $acessos || -s segredos/executor_role_id && -s segredos/executor_secret_id ]]; then
   echo "Cofre já inicializado; nada a fazer."
   exit 0
 elif [[ -s segredos/chave_recuperacao ]]; then
@@ -106,12 +112,21 @@ papel() { # nome arquivo_role arquivo_secret parâmetros...
     bao write -f -field=secret_id "auth/approle/role/$nome/secret-id" > "$secret"
   fi
 }
-bao policy write lastro-api /openbao/politica-api.hcl
+# Por stdin: o arquivo montado no contêiner pode ser o de antes da atualização.
+bao policy write lastro-api - < infra/openbao/politica-api.hcl
 papel lastro-api segredos/role_id segredos/secret_id token_ttl=1h token_max_ttl=4h
 # A cópia só lê o snapshot: não lê, grava nem lista segredo. Por stdin, para não mexer no Compose.
 printf 'path "sys/storage/raft/snapshot" {\n  capabilities = ["read"]\n}\n' | bao policy write lastro-copia -
 (umask 077; touch segredos/copia_role_id segredos/copia_secret_id)
 papel lastro-copia segredos/copia_role_id segredos/copia_secret_id token_ttl=10m token_max_ttl=10m
+
+if [[ -n $acessos ]]; then
+  grep -q '^maquinas/' <<< "$montados" || bao secrets enable -path=maquinas -version=2 kv
+  bao policy write lastro-executor - < infra/openbao/politica-executor.hcl
+  touch segredos/executor_role_id segredos/executor_secret_id
+  papel lastro-executor segredos/executor_role_id segredos/executor_secret_id token_ttl=1h token_max_ttl=4h
+  chmod 644 segredos/executor_role_id segredos/executor_secret_id
+fi
 
 bao token revoke -self
 rm -f segredos/token_root

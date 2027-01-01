@@ -36,6 +36,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils &
 USER 10001:10001
 CMD ["conversor"]
 
+# Só o executor ganha o cliente OpenSSH (docker compose --profile acessos build). O ssh exige o
+# usuário no /etc/passwd.
+FROM base AS executor
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home --home-dir /nonexistent executor
+USER 10001:10001
+CMD ["executor"]
+
 # A imagem da API, por último: é a que sai de um `docker build` sem --target.
 FROM base
 CMD ["servir"]

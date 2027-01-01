@@ -11,6 +11,8 @@ fi
 infra/preparar.sh
 docker compose up -d --build
 if [[ -n $(docker compose ps -q openbao) ]]; then infra/iniciar-cofre.sh; fi
+servicos=$(docker compose config --services)
+if grep -qx executor <<< "$servicos"; then infra/acessos.sh; fi
 
 for _ in $(seq 60); do
   id=$(docker compose ps -q api)

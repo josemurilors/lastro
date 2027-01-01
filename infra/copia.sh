@@ -371,6 +371,8 @@ restaurar() {
   fi
 
   docker compose stop caddy api > /dev/null 2>&1 || true
+  # À parte: sem o perfil `acessos` o serviço não existe. Nada pode executar durante o restore.
+  docker compose stop executor > /dev/null 2>&1 || true
   (umask 077; cp "$tmp"/copia_{destino,cifra_senha,cifra_sal} segredos/)
   # `>` mantém o inode e a permissão dos arquivos que o Compose já monta.
   printf '%s' "${kit[chave_hmac]}" > segredos/chave_hmac
@@ -379,6 +381,9 @@ restaurar() {
   # Se falhar daqui em diante, a instalação fica pela metade: apague os volumes e repita.
   sql 'DROP DATABASE lastro WITH (FORCE)' postgres
   sql 'CREATE DATABASE lastro OWNER lastro_dono' postgres
+  # A cópia pode conceder ao executor; um volume antigo não tem o papel.
+  [[ $(sql "SELECT count(*) FROM pg_roles WHERE rolname = 'lastro_executor'" postgres) == 1 ]] \
+    || sql 'CREATE ROLE lastro_executor LOGIN' postgres
   docker compose exec -T postgres pg_restore -U postgres -d lastro --exit-on-error --single-transaction \
     < "$volta/banco.dump" || falhar "pg_restore falhou"
 
@@ -405,6 +410,8 @@ restaurar() {
     (umask 077; printf '%s' "${kit[chave_recuperacao]}" > segredos/chave_recuperacao)
     : > segredos/role_id
     : > segredos/secret_id
+    : > segredos/executor_role_id
+    : > segredos/executor_secret_id
     rm -f segredos/token_root segredos/copia_role_id segredos/copia_secret_id
     docker compose up -d --no-deps --force-recreate openbao > /dev/null 2>&1
     infra/iniciar-cofre.sh > /dev/null || falhar "não consegui recriar as credenciais do cofre"
@@ -419,6 +426,18 @@ restaurar() {
   [[ "contagens: $contagens" == "$(grep '^contagens: ' "$volta/manifesto")" ]] || falhar "as contagens diferem do manifesto"
   [[ "auditoria_hash: $hash" == "$(grep '^auditoria_hash: ' "$volta/manifesto")" ]] || falhar "o último hash da auditoria difere do manifesto"
   echo "$data" > segredos/copia_ultima
+
+  # Aprovação de antes da cópia não volta a valer. Só depois de conferir o hash da auditoria, que
+  # isto faz andar. Cópia anterior à 0017 não tem a tabela.
+  if [[ $(sql "SELECT to_regclass('pedidos_de_acesso') IS NOT NULL") == t ]]; then
+    sql "UPDATE pedidos_de_acesso SET estado = CASE estado WHEN 'executando' THEN 'desconhecido' ELSE 'cancelado' END,
+      falha = 'restaurado de uma cópia' WHERE estado IN ('pendente', 'aprovado', 'executando')" > /dev/null \
+      || falhar "não consegui encerrar os pedidos de acesso restaurados"
+  fi
+
+  local servicos
+  servicos=$(docker compose config --services)
+  if grep -qx executor <<< "$servicos"; then infra/acessos.sh || falhar "não consegui preparar o executor"; fi
 
   docker compose up -d > /dev/null 2>&1 || falhar "a restauração terminou, mas 'docker compose up -d' falhou"
   echo "Restaurada a cópia $data (migração $migracao; $contagens)."

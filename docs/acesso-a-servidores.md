@@ -1,6 +1,6 @@
 # Acesso a servidores por IA, sem revelar a senha
 
-> **Desenho aprovado em 2026-12-31, com SSH e WinRM. Nada disto está implementado.**
+> **Desenho aprovado em 2026-12-31, com SSH e WinRM. Só a etapa 1 da [ordem](#ordem) está implementada: banco, cofre e executor com SSH. Ainda não há rota, tela nem ferramenta MCP, então ninguém usa isto pelo Lastro.**
 
 Meta: a pessoa pede "veja o disco do servidor-web", a IA pede o comando ao Lastro, o Lastro entra no servidor e devolve só a saída. A credencial nunca chega à IA, à API na hora do uso, nem ao servidor acessado.
 
@@ -94,7 +94,7 @@ pessoa ──aprova───────┘                       cofre ──ch
 - **Fila no Postgres**, em vez de um serviço HTTP: nada novo escutando na rede.
 
 ## Ordem
-1. Banco, cofre e executor com SSH, testados contra um contêiner Linux.
+1. Banco, cofre e executor com SSH, testados contra um contêiner Linux. **Feita** (`testes/acessos.sh`).
 2. Tela de cadastro, liberação e aprovação.
 3. **Prova técnica descartável do WinRM:** Kerberos sobre HTTPS contra um Windows de teste no domínio, não de produção.
 4. WinRM no executor.
@@ -114,3 +114,19 @@ pessoa ──aprova───────┘                       cofre ──ch
 10. Trocar o endereço ou a credencial depois da aprovação impede a execução.
 11. Dois executores disputando o mesmo pedido: só um conecta.
 12. De dentro do contêiner da API não se chega às portas 22 e 5986 dos servidores.
+
+## Etapa 1: como ficou
+Migração `0017`, `lastro executor`, serviço `executor` (perfil `acessos`, exige o perfil `cofre`), `infra/acessos.sh` e `testes/acessos.sh`. `infra/instalar.sh` prepara tudo quando `COMPOSE_PROFILES` tem `acessos`.
+
+O que o desenho não dizia, ou ficou diferente:
+- **As regras do pedido estão no banco** (gatilhos), e o executor só chama quatro funções: reservar, concluir, marcar abandonados e apagar saída velha. Ele não lê nem grava tabela, exceto `segredos.impressoes`.
+- **O filtro obriga o executor a ler a chave HMAC e as impressões.** Quem invade o executor pode testar palpites de senha cadastrada sem o limite de tentativas da API.
+- **Qualquer mudança no cadastro** (nome e descrição inclusive) muda a versão e cancela os pedidos abertos. Retirar a liberação cancela os pendentes e aprovados daquela IA no servidor.\n- **A API não executa:** um gatilho deixa o papel dela só aprovar, recusar ou cancelar, e nada em pedido em andamento.\n- **A saída é limpa antes do filtro e do banco:** saem as sequências de terminal e os controles (fica `\\n` e `\\t`; `\\r` vira quebra de linha). O filtro olha também a senha colada a uma sequência ou partida por um byte solto. Continua não pegando senha transformada, inclusive saída que não seja UTF-8 com senha acentuada.\n- **Restaurar uma cópia** para o executor e encerra os pedidos restaurados: pendente e aprovado viram `cancelado`, em andamento vira `desconhecido`.
+- **A API só cria em `maquinas/`**, sem `update`: um caminho nunca é sobrescrito, e trocar a chave é apontar o cadastro para outro. A troca de senha do WinRM vai precisar rever isto.
+- **Ainda não existe o poder `acessos`.** O banco só exige que quem decide e libera seja uma pessoa ativa; o poder e o pedido de senha chegam com as rotas. A chave pública para instalar no servidor também não é guardada: chega com a tela.
+- **Saída retida inteira**, sem recorte, quando tem senha cadastrada ou chave de formato conhecido, ou quando o filtro falha.
+- **64 KB valem para a saída e para o erro, cada um.** Passados 60 s, ou se o executor parar, o estado é `desconhecido`: o comando **pode continuar rodando no servidor**, e o próximo já pode começar.
+- Código 255 do `ssh` só vira `falhou` quando o registro dele mostra que o comando não foi enviado (identidade trocada, sem conexão, chave recusada). Enviado, é `desconhecido`: a conexão pode ter caído, ou o comando saiu com 255.
+- **Cada executor roda um comando por vez**, em qualquer servidor. Para rodar em paralelo, `--scale executor=N`.
+- A saída é apagada pelo executor: com ele parado, fica no banco até ele voltar. Cópias de segurança feitas antes a guardam pelo tempo de retenção delas.
+- O Compose não filtra destinos: o firewall da máquina continua por fazer, como nos [limites aceitos](#limites-aceitos).

@@ -1,5 +1,6 @@
 //! `lastro servir` sobe o HTTP; `migrar` aplica as migrations como `lastro_dono`;
 //! `conta-local <login>` imprime o conteúdo do arquivo `segredos/conta_local`;
+//! `executor` roda os comandos aprovados nos servidores (ver docs/acesso-a-servidores.md);
 //! `pacote` exporta e importa pastas de Markdown (ver `infra/pacote.sh`).
 
 mod acesso;
@@ -11,6 +12,7 @@ mod conversor;
 mod documentos;
 mod erro;
 mod estado;
+mod executor;
 mod fila;
 mod identidade;
 mod importacoes;
@@ -438,10 +440,11 @@ async fn executar(args: Vec<String>) -> Result<(), Falha> {
         ["migrar"] => migrar().await?,
         ["conversor"] => conversor::servir().await?,
         ["conta-local", login] => gerar_conta_local(login)?,
+        ["executor"] => executor::executar().await?,
         ["pacote", ref resto @ ..] => pacote::executar(configurar()?, resto).await?,
         _ => {
             return Err(
-                "uso: lastro servir | migrar | conversor | conta-local <login> | pacote …".into(),
+                "uso: lastro servir | migrar | conversor | executor | conta-local <login> | pacote …".into(),
             );
         }
     }

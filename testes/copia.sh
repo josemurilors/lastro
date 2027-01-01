@@ -21,7 +21,7 @@ export VALOR SENHA TITULO TEXTO
 limpar() {
   touch "$tmp/parar"
   if [[ -f $inst/docker-compose.yml ]]; then
-    (cd "$inst" && COMPOSE_PROFILES=cofre docker compose down -v --remove-orphans > /dev/null 2>&1) || true
+    (cd "$inst" && COMPOSE_PROFILES=cofre,acessos docker compose down -v --remove-orphans > /dev/null 2>&1) || true
   fi
   rm -rf "$tmp"
 }
@@ -62,7 +62,7 @@ bash -c 'sleep 1; true' MARCADOR-DA-AMOSTRA
 
 guardar_segredos() {
   local f
-  for f in segredos/{copia_cifra_senha,copia_cifra_sal,chave_unseal,chave_hmac,chave_recuperacao,secret_id,copia_secret_id,senha_postgres,senha_dono,senha_app,senha_copia}; do
+  for f in segredos/{copia_cifra_senha,copia_cifra_sal,chave_unseal,chave_hmac,chave_recuperacao,secret_id,executor_secret_id,copia_secret_id,senha_postgres,senha_dono,senha_app,senha_copia,senha_executor}; do
     if [[ -s $f ]]; then
       cat "$f" >> "$tmp/segredos.txt"
       echo >> "$tmp/segredos.txt"
@@ -94,7 +94,7 @@ instalar() { # com-cofre?
 }
 apagar_tudo() {
   guardar_segredos
-  exigir env COMPOSE_PROFILES=cofre docker compose down -v --remove-orphans
+  exigir env COMPOSE_PROFILES=cofre,acessos docker compose down -v --remove-orphans
   rm -rf segredos .env
 }
 
@@ -353,6 +353,59 @@ entrar
 pedir 200 GET "/documentos/$doc"
 [[ $(json 'v["conteudo"]') == "$TEXTO" ]] || morre "sem cofre: conteúdo restaurado difere"
 ok "7: sem cofre também copia e restaura"
+
+# --- acesso a servidores: aprovação de antes da cópia não volta a valer -------------------------------
+export LASTRO_EXECUTOR_IMAGEM=${LASTRO_EXECUTOR_IMAGEM:-lastro-executor:0.1.0}
+if docker image inspect "$LASTRO_EXECUTOR_IMAGEM" > /dev/null 2>&1; then
+  sql() { docker compose exec -T postgres psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d lastro <<< "$1"; }
+  instalar_com_acessos() {
+    exigir infra/preparar.sh
+    echo COMPOSE_PROFILES=cofre,acessos > .env
+  }
+  apagar_tudo
+  rm -rf "$destino" && mkdir "$destino"
+  instalar_com_acessos
+  conta
+  subir
+  exigir infra/acessos.sh
+  exigir infra/iniciar-cofre.sh
+  exigir docker compose stop executor
+  pessoa=$(sql "INSERT INTO usuarios (login, nome, tipo) VALUES ('ana', 'ana', 'local') RETURNING id")
+  ia=$(sql "INSERT INTO usuarios (login, nome, tipo) VALUES ('robo', 'robo', 'ia') RETURNING id")
+  token=$(sql "INSERT INTO tokens (usuario_id, criado_por, nome, hash, expira_em) VALUES ($ia, $pessoa, 't', 'h', now() + interval '1 day') RETURNING id")
+  pedidos=()
+  for n in 1 2 3; do
+    srv=$(sql "INSERT INTO servidores (nome, endereco, usuario, chave_host, sistema, credencial, criado_por)
+      VALUES ('s$n', 'nao-existe', 'claude', 'ssh-ed25519 AAAA', 'linux', 'ssh1', $pessoa) RETURNING id")
+    sql "INSERT INTO liberacoes_de_acesso (servidor_id, ia_id, liberado_por) VALUES ($srv, $ia, $pessoa)"
+    pedidos+=("$(sql "INSERT INTO pedidos_de_acesso (servidor_id, ia_id, token_id, comando) VALUES ($srv, $ia, $token, 'id') RETURNING id")")
+  done
+  # pendente, aprovado e executando
+  sql "UPDATE pedidos_de_acesso SET estado = 'aprovado', decidido_por = $pessoa WHERE id IN (${pedidos[1]}, ${pedidos[2]})"
+  sql "UPDATE pedidos_de_acesso SET estado = 'executando', executor = 'x' WHERE id = ${pedidos[2]}"
+  exigir infra/copia.sh preparar "$destino"
+  kit > "$tmp/kit_tela3" || morre "kit com acessos"
+  grep -E '^(destino|copia_senha|copia_sal|chave_unseal|chave_hmac|chave_recuperacao): ' "$tmp/kit_tela3" > "$tmp/kit3"
+  exigir infra/copia.sh agora
+  apagar_tudo
+  instalar_com_acessos
+  # Instalação vazia já de pé, com o executor junto: a restauração tem de pará-lo.
+  exigir docker compose up -d --no-build postgres migrar executor
+  ligado() { docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q executor)"; }
+  antes=$(ligado)
+  exigir infra/copia.sh restaurar ultima < "$tmp/kit3"
+  [[ $(ligado) != "$antes" ]] || morre "o executor ficou ligado durante a restauração"
+  [[ $(sql "SELECT string_agg(estado, ',' ORDER BY id) FROM pedidos_de_acesso") == cancelado,cancelado,desconhecido ]] \
+    || morre "pedidos restaurados: $(sql "SELECT string_agg(estado, ',' ORDER BY id) FROM pedidos_de_acesso")"
+  [[ $(sql 'SELECT verificar_auditoria() IS NULL') == t ]] || morre "auditoria depois de encerrar os pedidos"
+  [[ -s segredos/executor_secret_id ]] || morre "executor sem credencial do cofre depois de restaurar"
+  sleep 5
+  exigir docker compose logs --no-color executor
+  [[ $(docker compose logs --no-color --since 3s executor 2>&1) != *"banco indisponível"* ]] || morre "o executor não entrou no banco restaurado"
+  ok "com o perfil acessos: restaura, encerra os pedidos antigos e o executor volta a entrar"
+else
+  echo "PULADO restauração com o perfil acessos: sem a imagem $LASTRO_EXECUTOR_IMAGEM"
+fi
 
 # --- 8: nada sensível em argumentos, saídas, logs e unidades -----------------------------------------
 guardar_segredos
